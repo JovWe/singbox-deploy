@@ -39,4 +39,10 @@
 
 ## License
 
-[MIT](LICENSE)
+本项目基于 **GNU General Public License v3.0（GPL-3.0）** 开源，与对标项目
+[FSCarmen/sing-box](https://github.com/fscarmen/sing-box) 保持一致。
+
+Copyright (C) 2026 JovWe
+
+完整条款见 [LICENSE](LICENSE)。分发本软件或其衍生作品时，须同样以 GPL-3.0
+发布并提供对应源代码。
