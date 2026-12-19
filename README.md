@@ -135,3 +135,14 @@ Copyright (C) 2026 JovWe
 
 完整条款见 [LICENSE](LICENSE)。分发本软件或其衍生作品时，须同样以 GPL-3.0
 发布并提供对应源代码。
+
+## 订阅（公共信任 HTTPS，无需域名）
+
+`install` 会自动用 **Let's Encrypt 的 IP 证书**（SAN=公网 IP，免费 shortlived ~6 天，certbot 自动续期）提供 HTTPS 订阅：
+
+- 订阅地址：`https://<服务器IP>:2096/<超长随机token>`（token 存 `/etc/singbox-deploy/sub_token`，600）
+- HTTP 兜底：`http://<服务器IP>:20880/<token>`
+- 端口 `config.conf` 的 `SUB_PORT`（默认 2096；留空=随机）；`SUB_ENABLE=0` 关闭
+- `subsrv.service`（python，仅响应 token 路径，其余 404）；每日 `certbot renew --deploy-hook systemctl restart subsrv`
+- 签发失败（如 80 端口不可达）不中断代理安装，仅跳过订阅
+- 订阅内容=base64 节点列表（vless×2 / trojan / hysteria2 / tuic / juicity；mieru 无标准 URI 需手动）
