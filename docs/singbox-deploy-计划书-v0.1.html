@@ -1,0 +1,187 @@
+<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>singbox-deploy 计划书 v0.1</title><style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2530;--line:#30363d;--fg:#e6edf3;--mut:#8b949e;--acc:#58a6ff;--grn:#7ee787;--org:#f78166;--pur:#d2a8ff;--cyan:#56d4dd;--red:#ff7b72}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#12233b,transparent),var(--bg);color:var(--fg);font:14px/1.65 -apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei",Segoe UI,Roboto,Arial,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:26px 22px 90px}
+.hero{border:1px solid var(--line);border-radius:16px;padding:20px 24px;background:linear-gradient(135deg,#1f6feb22,#d2a8ff1a);margin-bottom:16px}
+.kicker{color:var(--acc);font-size:12px;font-weight:700;letter-spacing:1px}
+.hero h1{margin:5px 0 4px;font-size:23px}
+.hero .sub{color:var(--mut);font-size:12.5px}
+.badges{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
+.badge{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12px}
+.badge b{color:var(--acc)}
+section{margin:30px 0}
+.sec-t{font-size:17px;margin:0 0 8px;display:flex;align-items:center;gap:10px}
+.sec-t .no{display:inline-flex;width:26px;height:26px;border-radius:8px;background:var(--acc);color:#04121f;align-items:center;justify-content:center;font-weight:800;font-size:14px}
+.sec-d{color:var(--mut);font-size:12.5px;margin:0 0 14px}
+.verdict{display:grid;gap:10px}
+.vc{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:12px;padding:13px 16px;font-size:13.3px;color:#dbe4ec}
+.vc b{color:var(--acc)}
+.declare{background:#1f6feb12;border:1px solid #1f6feb44;border-radius:12px;padding:14px 16px;font-size:13.3px;margin-top:12px}
+.declare b{color:var(--org)}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{padding:9px 11px;border-bottom:1px solid var(--line);font-size:12.7px;text-align:left;vertical-align:top}
+thead th{background:#11171e;color:var(--mut);font-size:11.5px;font-weight:700}
+tr:last-child td{border-bottom:none}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.7px;color:var(--cyan)}
+td.num{font-family:ui-monospace,monospace;color:var(--grn);white-space:nowrap}
+td.kn{font-weight:700}td.dim{color:var(--mut);font-weight:700}
+td.us{color:var(--acc);font-weight:700;background:#58a6ff0d}
+td.ms{font-weight:800;color:var(--pur);font-family:ui-monospace,monospace;font-size:15px}
+td.mname{font-weight:700}td.day{color:var(--org);white-space:nowrap}
+td.gate{color:#9bd1ff;font-size:12px}td.lv{color:var(--org);white-space:nowrap}
+td.k{font-weight:700;color:var(--fg);white-space:nowrap}td.tgt{color:var(--grn);font-weight:600}
+.adrs{display:grid;gap:12px}
+.adr{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 16px}
+.adrh{display:flex;gap:10px;align-items:baseline;margin-bottom:9px}
+.code{background:var(--pur);color:#1a0f2e;font-weight:800;font-size:11.5px;border-radius:6px;padding:2px 8px;font-family:ui-monospace,monospace}
+.at{font-weight:800;font-size:14px}
+.arow{display:grid;grid-template-columns:74px 1fr;gap:10px;font-size:12.7px;margin:4px 0;color:#c9d1d9;align-items:baseline}
+.albl{font-size:11px;font-weight:800;border-radius:5px;padding:1px 6px;text-align:center}
+.albl.why{color:var(--grn);background:#7ee78722}.albl.cost{color:var(--org);background:#f7816622}.albl.rev{color:var(--cyan);background:#56d4dd22}
+.scope3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.sc{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 15px}
+.sc h4{margin:0 0 8px;font-size:14px;display:flex;gap:8px;align-items:center}
+.dot{width:10px;height:10px;border-radius:3px}
+.sc ul{margin:0;padding-left:16px}.sc li{font-size:12.3px;color:#c9d1d9;margin:4px 0}
+.p0 h4{color:var(--grn)}.p1 h4{color:var(--org)}.p2 h4{color:var(--mut)}
+.decs{display:flex;flex-direction:column;gap:8px}
+.dec{display:grid;grid-template-columns:52px 190px 1fr;gap:10px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--org);border-radius:9px;padding:9px 12px;font-size:12.6px;align-items:baseline}
+.dk{font-family:ui-monospace,monospace;font-weight:800;color:var(--org)}
+.dq{font-weight:700}.dv{color:#9bd1ff}
+.note{background:#1f6feb12;border:1px solid #1f6feb44;border-radius:12px;padding:14px 16px;font-size:12.8px;color:#c9d1d9}
+.note b{color:var(--acc)}
+footer{margin-top:36px;text-align:center;color:var(--mut);font-size:11.5px}
+@media(max-width:900px){.scope3{grid-template-columns:1fr}.dec{grid-template-columns:1fr}}
+</style></head><body>
+<div class="wrap">
+<div class="hero">
+  <div class="kicker">立项 · 产品计划书 v0.1 · 待拍板</div>
+  <h1>singbox-deploy 计划书</h1>
+  <div class="sub">单用户自用 · 一键部署 7 种免域名代理协议 · 4 内核（Xray / sing-box / juicity / mita）· 对标 FSCarmen 结构、协议更全、结构更清晰</div>
+  <div class="badges">
+    <span class="badge">协议 <b>7</b></span>
+    <span class="badge">内核 <b>4</b></span>
+    <span class="badge">形态 <b>单文件 Bash</b></span>
+    <span class="badge">许可 <b>GPL-3.0</b></span>
+    <span class="badge">时间盒 <b>≈5 工作日</b></span>
+  </div>
+</div>
+
+<section>
+  <div class="sec-t"><span class="no">1</span>一页结论</div>
+  <div class="verdict">
+    <div class="vc"><b>判断 1：</b>这不是再写一个 FSCarmen，而是把「sing-box 单核 13 协议」换成「4 内核精选 7 协议」。核心价值在 <b>免域名 + REALITY/QUIC 组合 + 结构清晰可维护</b>，不在协议堆数量。</div>
+    <div class="vc"><b>判断 2：</b>单用户自用 = <b>不做面板/多用户/公网订阅</b>；把复杂度全花在「7 协议一次装通 + 能卸载干净」上。范围一膨胀就会烂尾。</div>
+    <div class="vc"><b>判断 3：</b>最大工程风险集中在 <b>juicity（AGPL、小众）与 mieru（时间同步）</b>两个非主流内核 —— 排期上放第二阶段（M2），主线先让 Xray+sing-box 五协议跑通（M1），降低一次性失败风险。</div>
+  </div>
+  <div class="declare"><b>需要你拍板的 10 件事：</b>见文末 D1–D10（已预填推荐值），重点 <b>D5 二进制分发方式</b>、<b>D6 协议范围冻结</b>、<b>D10 时间盒</b>。回一句「按推荐」即可放行进入实现。</div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">2</span>项目定义</div>
+  <div class="note">
+    <b>一句话定位：</b>对标 FSCarmen 的<b>单用户一键脚本</b>，用 4 个内核把 7 种<b>免域名</b>协议（REALITY-Vision、XHTTP、VLESS-Encryption、Hysteria2、TUIC、Juicity、Mieru）一次装通，结构清晰、可干净卸载。<br><br>
+    <b>目标用户：</b>你自己（单机自用）；延伸到少量朋友靠手动复制节点。<br><br>
+    <b>可演示场景（每项带可观测验收信号）：</b>
+    <ul style="margin:8px 0 0;padding-left:20px">
+      <li>① 纯 Debian VPS 跑 install，几分钟内 7 节点可用、分享页出二维码 → 信号：4 服务 active、分享页含 7 卡。</li>
+      <li>② 手机 Clash Verge / sing-box 扫二维码导入 → 信号：7/7 实际连通。</li>
+      <li>③ 跑 uninstall 后系统干净、再 install 可复现 → 信号：残留=0、重装成功。</li>
+    </ul>
+    <br><b>明确不做（v1 冻结）：</b>多用户 / 面板、ACME 自动证书、公网订阅服务器、流量统计、Docker 官方镜像（这些进 P1/P2）。
+  </div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">3</span>对标基线</div>
+  <div class="sec-d">上游事实数据于 2026-12-19 现取（GitHub API）。</div>
+  <table>
+    <thead><tr><th>维度</th><th>FSCarmen/sing-box</th><th>Hiddify-Manager</th><th>singbox-deploy（我们）</th></tr></thead>
+    <tbody><tr><td class="dim">定位</td><td>单核一键脚本（sing-box）</td><td>多用户反审查面板</td><td class="us">单用户一键脚本（4 内核）</td></tr><tr><td class="dim">协议数</td><td>13（sing-box 单核）</td><td>20+</td><td class="us">7（精选·免域名优先）</td></tr><tr><td class="dim">内核</td><td>sing-box</td><td>Xray + sing-box + hysteria + mieru 等</td><td class="us">Xray + sing-box + juicity + mita</td></tr><tr><td class="dim">目标用户</td><td>单人 VPS</td><td>机场 / 多用户</td><td class="us">单用户自用</td></tr><tr><td class="dim">免域名</td><td>部分</td><td>部分</td><td class="us">全部（REALITY / 自签）</td></tr><tr><td class="dim">面板</td><td>无</td><td>有</td><td class="us">无</td></tr><tr><td class="dim">复杂度</td><td>中（8311 行单体）</td><td>高</td><td class="us">中（4 进程）</td></tr><tr><td class="dim">许可</td><td>GPL-3.0</td><td>开源</td><td class="us">GPL-3.0（沿用已建仓库）</td></tr><tr><td class="dim">参考</td><td>★6,239 fork1,191</td><td>—</td><td class="us">本项目</td></tr></tbody>
+  </table>
+  <div class="sec-d" style="margin:18px 0 8px">四大参考内核（现取）：</div>
+  <table>
+    <thead><tr><th>内核</th><th>负责协议</th><th>近期版本</th><th>Star</th><th>许可</th><th>最近 push</th></tr></thead>
+    <tbody><tr><td class="kn">Xray-core</td><td class="d">①②③ VLESS-REALITY/XHTTP/Encryption</td><td class="mono">v25.9+</td><td class="num">★43,569</td><td class="mono">MPL-2.0</td><td class="mono">2026-12-16</td></tr><tr><td class="kn">sing-box</td><td class="d">④ Hysteria2 · ⑤ TUIC</td><td class="mono">v1.12+</td><td class="num">★41,071</td><td class="mono">GPL-3.0</td><td class="mono">2026-12-19</td></tr><tr><td class="kn">juicity</td><td class="d">⑥ Juicity</td><td class="mono">v0.5+</td><td class="num">★1,121</td><td class="mono">AGPL-3.0</td><td class="mono">2026-12-10</td></tr><tr><td class="kn">mieru (mita)</td><td class="d">⑦ Mieru</td><td class="mono">latest</td><td class="num">★2,887</td><td class="mono">GPL-3.0</td><td class="mono">2026-12-17</td></tr></tbody>
+  </table>
+  <div class="note" style="margin-top:12px"><b>口径说明：</b>上述 star / 许可 / 活跃度为 2026-12-19 抓取，仅作选型参考，非本项目评测。sing-box 上游 API 许可字段返回 NOASSERTION，仓库实际为 GPL-3.0。</div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">4</span>技术方案 · 关键决策（ADR）</div>
+  <div class="sec-d">每条含「决定 / 理由 / 代价 / 翻案条件」——翻案条件是让决定保持诚实的开关。</div>
+  <div class="adrs"><div class="adr"><div class="adrh"><span class="code">ADR-1</span><span class="at">多核 4 进程（Xray+sing-box+juicity+mita）而非单核</span></div>
+          <div class="arow"><span class="albl why">理由</span><span>①XHTTP ②VLESS-Encryption 只有 Xray 原生；④⑤ 归 sing-box；⑥juicity ⑦mieru 需各自二进制。单核无法覆盖全 7 种。</span></div>
+          <div class="arow"><span class="albl cost">代价</span><span>组件多、端口/日志/证书要统一编排，运维面更大。</span></div>
+          <div class="arow"><span class="albl rev">翻案条件</span><span>若 mihomo 服务端 xhttp/encryption 稳定、且能服务 juicity/mieru，可退化为 mihomo 单核 2 进程。</span></div></div><div class="adr"><div class="adrh"><span class="code">ADR-2</span><span class="at">裸机 + systemd（4 个 service）而非 Docker</span></div>
+          <div class="arow"><span class="albl why">理由</span><span>单机自用、轻量、贴近 FSCarmen 风格；四进程各自守护、升级独立。</span></div>
+          <div class="arow"><span class="albl cost">代价</span><span>无容器隔离，依赖/权限自行管理。</span></div>
+          <div class="arow"><span class="albl rev">翻案条件</span><span>若要多机部署、隔离或一键复制环境 → 转 Docker Compose（P1）。</span></div></div><div class="adr"><div class="adrh"><span class="code">ADR-3</span><span class="at">④⑤⑥ 自签证书、①②③ REALITY、⑦ 免证书（不做 ACME）</span></div>
+          <div class="arow"><span class="albl why">理由</span><span>免域名、装完即用；REALITY 借真实站点、抗封锁最强。</span></div>
+          <div class="arow"><span class="albl cost">代价</span><span>自签证书客户端需 insecure / 证书 pin，导入体验略差。</span></div>
+          <div class="arow"><span class="albl rev">翻案条件</span><span>有真域名且要更好兼容 → 加 ACME 自动证书（P2）。</span></div></div><div class="adr"><div class="adrh"><span class="code">ADR-4</span><span class="at">安装时从官方 Release 下载二进制，不内置进仓库</span></div>
+          <div class="arow"><span class="albl why">理由</span><span>规避再分发与许可义务（juicity 为 AGPL-3.0）、减小仓库、跟随上游最新。</span></div>
+          <div class="arow"><span class="albl cost">代价</span><span>依赖 GitHub 可达（用 ghproxy 备源）；版本需 pin + 校验和。</span></div>
+          <div class="arow"><span class="albl rev">翻案条件</span><span>内网/离线部署 → 提供内置二进制离线包（P1）。</span></div></div></div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">5</span>范围 · P0 / P1 / P2</div>
+  <div class="sec-d">完成判据均为可观测现象（命令退出码 / 服务状态 / 实际连通），不是形容词。</div>
+  <div class="scope3">
+    <div class="sc p0"><h4><span class="dot" style="background:#7ee787"></span>P0 · v1 必做</h4><ul class=""><li>7 协议全部装通（①②③④⑤⑥⑦）</li><li>子命令 install / status / share / uninstall / update</li><li>自签证书生成、REALITY 私钥、凭据集中管理(600)</li><li>本地分享页 HTML（7 卡 + 二维码 + 分享链接）</li><li>防火墙端口开放、开机自启、幂等安装</li></ul></div>
+    <div class="sc p1"><h4><span class="dot" style="background:#f78166"></span>P1 · 增强</h4><ul class=""><li>Docker Compose 化</li><li>离线内置二进制包</li><li>增补 WireGuard / AnyTLS</li><li>多 ghproxy 备源与校验和</li><li>可选 ACME 真证书</li></ul></div>
+    <div class="sc p2"><h4><span class="dot" style="background:#8b949e"></span>P2 · 远期</h4><ul class=""><li>Web 管理面板</li><li>多用户 / 多订阅</li><li>流量统计</li><li>公网订阅服务器</li></ul></div>
+  </div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">6</span>路线图 · 里程碑与闸门</div>
+  <div class="sec-d">闸门可被独立复验；以 demo 结尾不算闸门。周期为执行 agent 参考，前提见 D10。</div>
+  <table>
+    <thead><tr><th>阶段</th><th>里程碑</th><th>周期</th><th>交付物</th><th>闸门（可复验）</th></tr></thead>
+    <tbody><tr><td class="ms">M0</td><td class="mname">立项与骨架</td><td class="mono day">0.5 天</td>
+          <td class="d">D1–D10 拍板；四内核 Release 版本 pin；config.conf 规格；下载/校验脚本跑通（各二进制 --version 通过）</td><td class="gate">四内核能下载并 `--version`；决策全拍板</td></tr><tr><td class="ms">M1</td><td class="mname">主线跑通（Xray+sing-box 五协议）</td><td class="mono day">1–1.5 天</td>
+          <td class="d">①②③④⑤ 配置生成 + 起服务；自签证书；真机连通</td><td class="gate">①②③④⑤ 各客户端实际连通</td></tr><tr><td class="ms">M2</td><td class="mname">补齐两协议（juicity+mita）</td><td class="mono day">1 天</td>
+          <td class="d">⑥⑦ 配置 + 起服务；mieru 时间同步校验；juicity 自签</td><td class="gate">⑥⑦ 连通；4 服务全 active</td></tr><tr><td class="ms">M3</td><td class="mname">工程化（命令集 + 分享页 + 幂等）</td><td class="mono day">1–1.5 天</td>
+          <td class="d">install/status/share/uninstall/update；分享页；防火墙；幂等</td><td class="gate">纯净 VPS 上 A1–A10 全过</td></tr><tr><td class="ms">M4</td><td class="mname">发布</td><td class="mono day">0.5 天</td>
+          <td class="d">README / GPL / release；全新机器一键复测</td><td class="gate">全新机器一键成功、卸载可重装</td></tr></tbody>
+  </table>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">7</span>风险表</div>
+  <div class="sec-d">按「不解决就翻车」排序；缓解指定了负责阶段。</div>
+  <table>
+    <thead><tr><th>编号</th><th>风险</th><th>概率</th><th>影响</th><th>缓解</th><th>阶段</th></tr></thead>
+    <tbody><tr><td class="mono">R1</td><td>自签证书致部分客户端导入难（需 insecure/pin）</td><td class="lv">中</td><td class="lv">中</td><td class="d">文档给证书 pin 教程；P2 提供 ACME</td><td class="mono">M3</td></tr><tr><td class="mono">R2</td><td>mieru 要求两端时钟差 &lt; 4 分钟</td><td class="lv">中</td><td class="lv">高</td><td class="d">脚本安装并校验 chrony/时间同步</td><td class="mono">M2</td></tr><tr><td class="mono">R3</td><td>juicity 为 AGPL 且客户端支持面窄</td><td class="lv">中</td><td class="lv">中</td><td class="d">分发只给脚本不内置二进制；文档标&#x27;进阶&#x27;</td><td class="mono">M0/M4</td></tr><tr><td class="mono">R4</td><td>GitHub 下载不稳/被墙，版本漂移</td><td class="lv">高</td><td class="lv">中</td><td class="d">ghproxy 多源 + 版本 pin + 校验和</td><td class="mono">M0</td></tr><tr><td class="mono">R5</td><td>UDP（④⑤⑥）被运营商 QoS</td><td class="lv">中</td><td class="lv">中</td><td class="d">保留 TCP 主力(①REALITY)，文档说明切 TCP 备线</td><td class="mono">M3</td></tr><tr><td class="mono">R6</td><td>单文件 bash 膨胀难维护</td><td class="lv">中</td><td class="lv">中</td><td class="d">函数模块化 + config.conf 参数化（借 FSCarmen 经验）</td><td class="mono">M1–M3</td></tr><tr><td class="mono">R7</td><td>4 进程端口冲突/资源占用</td><td class="lv">低</td><td class="lv">中</td><td class="d">端口集中变量 + 启动前占用检查</td><td class="mono">M3</td></tr><tr><td class="mono">R8</td><td>Xray 同进程多入站(REALITY/XHTTP/Encryption)配错</td><td class="lv">中</td><td class="lv">中</td><td class="d">分端口各用独立 inbound，先简单后合并</td><td class="mono">M1</td></tr></tbody>
+  </table>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">8</span>验收指标（KPI）</div>
+  <table>
+    <thead><tr><th>指标</th><th>定义 / 量法</th><th>目标值</th></tr></thead>
+    <tbody><tr><td class="k">一键成功率</td><td class="d">纯净 Debian12 / Ubuntu22+ 上 install 成功</td><td class="tgt">≥ 2 个发行版各 1 次 100%</td></tr><tr><td class="k">协议连通率</td><td class="d">7 协议客户端实测连通</td><td class="tgt">7/7</td></tr><tr><td class="k">服务自启</td><td class="d">4 服务 enabled 且重启后 active</td><td class="tgt">4/4</td></tr><tr><td class="k">卸载洁净</td><td class="d">uninstall 后残留=0 且可重装</td><td class="tgt">0 残留 / 重装成功</td></tr><tr><td class="k">分享交付</td><td class="d">分享页含 7 卡+二维码，扫码可导入</td><td class="tgt">7/7 可扫</td></tr><tr><td class="k">安装耗时</td><td class="d">install 全流程（不含下载）</td><td class="tgt">≤ 5 分钟目标</td></tr></tbody>
+  </table>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">9</span>合规与许可</div>
+  <div class="note">
+    本项目沿用 <b>GPL-3.0</b>（与对标 FSCarmen 一致，便于借鉴其结构）。四内核许可：Xray <b>MPL-2.0</b>、sing-box <b>GPL-3.0</b>、mieru <b>GPL-3.0</b>、juicity <b>AGPL-3.0</b> —— 均为可组合开源。<br>
+    <b>分发策略（对应 ADR-4）：</b>脚本在安装时从官方 Release 下载二进制，<b>不随仓库再分发</b>，从而规避再分发义务（尤其 juicity 的 AGPL 网络条款）。若将来内置二进制离线包，需重新评估 juicity 的 AGPL 合规。<br>
+    <b>商标：</b>不内置、不暗示任何上游官方背书；README 注明"非官方、社区脚本"。
+  </div>
+</section>
+
+<section>
+  <div class="sec-t"><span class="no">10</span>待拍板决策 D1–D10（已预填推荐）</div>
+  <div class="sec-d">拍板后出 v0.2，并把以下"推荐"固化为"已拍板"，删去全文"待定/可选"措辞。</div>
+  <div class="decs"><div class="dec"><span class="dk">D1</span><span class="dq">最终技术架构</span><span class="dv">4 内核 4 进程（方案 1）</span></div><div class="dec"><span class="dk">D2</span><span class="dq">目标系统 / 架构</span><span class="dv">Debian12 / Ubuntu22+；amd64 + arm64</span></div><div class="dec"><span class="dk">D3</span><span class="dq">部署形态</span><span class="dv">裸机 systemd（Docker 放 P1）</span></div><div class="dec"><span class="dk">D4</span><span class="dq">证书策略</span><span class="dv">④⑤⑥ 自签、①②③ REALITY、⑦ 免；ACME 放 P2</span></div><div class="dec"><span class="dk">D5</span><span class="dq">二进制分发</span><span class="dv">安装时从官方 Release 下载（按架构）+ ghproxy 备源，不内置</span></div><div class="dec"><span class="dk">D6</span><span class="dq">协议范围</span><span class="dv">P0=7 协议全上；P1 增补 WireGuard/AnyTLS</span></div><div class="dec"><span class="dk">D7</span><span class="dq">脚本形态</span><span class="dv">单文件 bash + config.conf 无交互 + 五子命令</span></div><div class="dec"><span class="dk">D8</span><span class="dq">分享方式</span><span class="dv">本地 HTML 分享页（7 卡+二维码），不做公网订阅服务器</span></div><div class="dec"><span class="dk">D9</span><span class="dq">开源发布</span><span class="dv">公开仓库 JovWe/singbox-deploy，GPL-3.0，发 release</span></div><div class="dec"><span class="dk">D10</span><span class="dq">时间盒</span><span class="dv">约 5 个工作日（以 D1–D9 成立为前提）</span></div></div>
+</section>
+
+<footer>singbox-deploy 计划书 v0.1 · 离线单文件 HTML · 上游数据 2026-12-19 · 待 D1–D10 拍板后进入任务书与实现</footer>
+</div>
+</body></html>
