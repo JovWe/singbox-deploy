@@ -16,13 +16,13 @@
 
 - [x] 主脚本 `singbox-deploy.sh`（install / status / share / uninstall / update / gen-config 子命令）
 - [x] 7 协议配置生成：
-  - ① VLESS+REALITY(Vision)　② VLESS+XHTTP(REALITY)　③ VLESS-Encryption(mlkem768)　（**Xray**）
+  - ① VLESS+REALITY(Vision)　② VLESS+XHTTP(REALITY)　③ Trojan+REALITY　（**Xray**）
   - ④ Hysteria2　⑤ TUIC v5　（**sing-box**）
   - ⑥ Juicity　（**juicity-server**）
   - ⑦ Mieru / mita　（**mita**）
 - [x] 二进制自动下载（amd64 / arm64 自动识别，Xray / sing-box / juicity / mita 官方 GitHub Release）
-- [x] 4 个 systemd 服务（xray / singbox / juicity / mita），`enable --now`、`Restart=on-failure`、`LimitNOFILE=65535`
-- [x] 真实密钥生成：REALITY（`xray x25519`）、VLESS-Encryption（`xray vlessenc`）、自签证书（openssl）
+- [x] 4 个 systemd 服务（xray / singbox / juicity / mita），`enable` + `restart`、`Restart=on-failure`、`LimitNOFILE=65535`
+- [x] 真实密钥生成：REALITY（`xray x25519`，①②③共用）、自签证书（openssl，④⑤⑥）
 - [x] 防火墙（ufw / firewalld 自动，缺失则跳过并提示）
 - [x] 分享页 HTML（7 张节点卡，`qrencode` 存在则内联二维码）
 - [x] 幂等 install / uninstall / update；参数集中管理 `config.conf`
@@ -90,30 +90,33 @@ bash singbox-deploy.sh help
 
 | # | 协议 | 内核 | 端口 | 变量 |
 |---|------|------|------|------|
-| ① | VLESS + REALITY (Vision) | Xray | 443/TCP | `PORT_REALITY` |
-| ② | VLESS + XHTTP (REALITY) | Xray | 8443/TCP | `PORT_XHTTP` |
-| ③ | VLESS-Encryption (mlkem768) | Xray | 9443/TCP | `PORT_VLESSENC` |
-| ④ | Hysteria2 | sing-box | 20000/UDP | `PORT_HY2` |
-| ⑤ | TUIC v5 | sing-box | 20001/UDP | `PORT_TUIC` |
-| ⑥ | Juicity | juicity-server | 20002/UDP | `PORT_JUICITY` |
-| ⑦ | Mieru (mita) | mita | 20003/TCP · 20004/UDP | `PORT_MITA_TCP` / `PORT_MITA_UDP` |
+| ① | VLESS + REALITY (Vision) | Xray | **443/TCP（固定）** | `PORT_REALITY` |
+| ② | VLESS + XHTTP (REALITY) | Xray | 随机/TCP | `PORT_XHTTP` |
+| ③ | Trojan + REALITY | Xray | 随机/TCP | `PORT_TROJAN` |
+| ④ | Hysteria2 | sing-box | 随机/UDP | `PORT_HY2` |
+| ⑤ | TUIC v5 | sing-box | 随机/UDP | `PORT_TUIC` |
+| ⑥ | Juicity | juicity-server | 随机/UDP | `PORT_JUICITY` |
+| ⑦ | Mieru (mita) | mita | 随机/TCP + 随机/UDP | `PORT_MITA_TCP` / `PORT_MITA_UDP` |
+
+> **端口随机化**：只有 REALITY（①）固定 **443**；其余协议在 `config.conf` 留空时，`install` 会在 **8000–30000** 随机取空闲端口，并持久化到 `/etc/singbox-deploy/ports.env`，**重装复用**（不会每次变）。要固定某端口就在 `config.conf` 里填该变量。
 
 ## 证书与凭据
 
-- ①②③ 用 **REALITY**（免证书，install 时 `xray x25519` 生成密钥对）；③ 另用 `xray vlessenc` 生成 VLESS-Encryption 串。
+- ①②③ 用 **REALITY**（免证书，install 时 `xray x25519` 生成密钥对；③ 为 Trojan+REALITY）。
 - ④⑤⑥ 用 **自签证书**（install 时 openssl 生成，客户端 insecure / 证书 pin）。
 - ⑦ Mieru 免证书，靠用户名+密码；注意两端时钟差 < 4 分钟。
 - 所有 UUID / 密码均在**运行时随机生成**，写入 `/etc/singbox-deploy/credentials.env`（权限 600）。脚本内**无任何硬编码口令**。`gen-config` 下密钥/证书为占位，`install` 下为真值。
 
 ## 分享链接 scheme
 
-`vless://`（①②③）、`hysteria2://`（④）、`tuic://`（⑤）、`juicity://`（⑥）、Mieru 无标准 URI（分享页给出 name/password/host/port 文本，需客户端手动填写）。
+`vless://`（①②）、`trojan://`（③）、`hysteria2://`（④）、`tuic://`（⑤）、`juicity://`（⑥）、Mieru 无标准 URI（分享页给出 name/password/host/port 文本，需客户端手动填写）。
 
-## 已知需真机微调处
+## 真机验证与已知事项（已实测）
 
-- `juicity-server` 运行子命令假定为 `juicity-server run -c <config>`；juicity 配置中 `users` 采用任务书规定的数组形式 `[{uuid,password}]`（部分版本可能要求 map 形式 `{<uuid>: <password>}`），`certificate`/`private_key` 使用 PEM 文本。真机若报错请按 juicity 当前 schema 调整。
-- `mita` 采用 `mita apply config <file>` 后 systemd `mita run`。
-- 各内核下载资产名 / URL 以官方 Release 为准；若上游改名需同步调整 `download_*` 函数。
+- 已在 Debian 13 / x86_64 真机 `install` 并端到端验证：①②③④⑤⑥ 数据面连通，⑦ mita 服务运行/监听（客户端需 mieru 客户端）。
+- 修正项（v0.3 已内置）：juicity `users` 用 map `{<uuid>: <password>}`、证书用文件路径；mita 需系统用户 + `/etc/mita` + `/var/run/mita` + `run→replace config→start`；重装会 `restart` 服务以生效。
+- Xray 26 对 Trojan 有 deprecation 警告（功能正常）；如介意可换 VLESS+gRPC+REALITY。
+- 各内核下载资产名 / URL 以官方 Release 为准。
 
 ## 参考
 

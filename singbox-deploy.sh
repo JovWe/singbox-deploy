@@ -4,7 +4,7 @@
 #
 #   ① VLESS + REALITY (Vision)      Xray          TCP  ${PORT_REALITY}
 #   ② VLESS + XHTTP (REALITY)       Xray          TCP  ${PORT_XHTTP}
-#   ③ VLESS-Encryption (mlkem768)   Xray          TCP  ${PORT_VLESSENC}
+#   ③ Trojan + REALITY              Xray          TCP  ${PORT_TROJAN}
 #   ④ Hysteria2                     sing-box      UDP  ${PORT_HY2}
 #   ⑤ TUIC v5                       sing-box      UDP  ${PORT_TUIC}
 #   ⑥ Juicity                       juicity-server UDP ${PORT_JUICITY}
@@ -22,13 +22,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 # ---- 默认参数（随后由 config.conf 覆盖）----
 PORT_REALITY=${PORT_REALITY:-443}
-PORT_XHTTP=${PORT_XHTTP:-8443}
-PORT_VLESSENC=${PORT_VLESSENC:-9443}
-PORT_HY2=${PORT_HY2:-20000}
-PORT_TUIC=${PORT_TUIC:-20001}
-PORT_JUICITY=${PORT_JUICITY:-20002}
-PORT_MITA_TCP=${PORT_MITA_TCP:-20003}
-PORT_MITA_UDP=${PORT_MITA_UDP:-20004}
+PORT_XHTTP=${PORT_XHTTP:-}
+PORT_TROJAN=${PORT_TROJAN:-}
+PORT_HY2=${PORT_HY2:-}
+PORT_TUIC=${PORT_TUIC:-}
+PORT_JUICITY=${PORT_JUICITY:-}
+PORT_MITA_TCP=${PORT_MITA_TCP:-}
+PORT_MITA_UDP=${PORT_MITA_UDP:-}
 REALITY_DEST=${REALITY_DEST:-"www.microsoft.com:443"}
 REALITY_SERVERNAME=${REALITY_SERVERNAME:-"www.microsoft.com"}
 REALITY_FINGERPRINT=${REALITY_FINGERPRINT:-"chrome"}
@@ -54,6 +54,74 @@ case "$BUILD_DIR" in
   /*) : ;;
   *) BUILD_DIR="$SCRIPT_DIR/$BUILD_DIR" ;;
 esac
+
+# ============================================================================
+# 端口解析：REALITY 固定 443；其余留空则在 8000-30000 随机取空闲端口
+#   - 重装复用：/etc/singbox-deploy/ports.env 存在则 source（同端口）
+#   - ss 不可用（macOS）时占用集合为空，静默跳过
+# ============================================================================
+resolve_ports() {
+  local ports_env="$INSTALL_DIR/ports.env"
+  local _pnames _listen name val cand try ports_dir
+  _pnames="PORT_XHTTP PORT_TROJAN PORT_HY2 PORT_TUIC PORT_JUICITY PORT_MITA_TCP PORT_MITA_UDP"
+
+  # 重装复用：已有 ports.env 则载入
+  if [ -f "$ports_env" ]; then
+    # shellcheck disable=SC1090
+    . "$ports_env"
+  fi
+
+  # 收集已占用端口（去重）；ss 不可用则仅保留 443 预留
+  _listen=""
+  if command -v ss >/dev/null 2>&1; then
+    _listen="$({ ss -tulnH 2>/dev/null || true; } | awk '{print $5}' | sed 's/.*://' | grep -E '^[0-9]+$' | sort -u | tr '\n' ' ' || true)"
+  fi
+  local used=" $_listen 443 "
+
+  # 逐端口：留空或已被占用 → 在 [8000,30000] 随机取空闲端口（最多 100 次）
+  for name in $_pnames; do
+    val="${!name}"
+    if [ -z "$val" ] || [[ " $used " == *" $val "* ]]; then
+      cand=""
+      try=0
+      while [ "$try" -lt 100 ]; do
+        cand=$(( RANDOM % 22001 + 8000 ))
+        if [[ " $used " != *" $cand "* ]]; then
+          break
+        fi
+        cand=""
+        try=$(( try + 1 ))
+      done
+      [ -n "$cand" ] || die "端口随机化失败（${name}，已尝试 100 次）"
+      printf -v "$name" '%s' "$cand"
+      used="$used$cand "
+    else
+      used="$used$val "
+    fi
+  done
+
+  # REALITY 固定 443（唯一特定端口）
+  PORT_REALITY=443
+
+  # 持久化（/etc/singbox-deploy 可写时；本机 gen-config 不可写则跳过）
+  ports_dir="$(dirname "$ports_env")"
+  if mkdir -p "$ports_dir" 2>/dev/null && [ -w "$ports_dir" ]; then
+    (
+      umask 077
+      {
+        printf 'PORT_REALITY=%s\n'  "$PORT_REALITY"
+        printf 'PORT_XHTTP=%s\n'    "$PORT_XHTTP"
+        printf 'PORT_TROJAN=%s\n'   "$PORT_TROJAN"
+        printf 'PORT_HY2=%s\n'      "$PORT_HY2"
+        printf 'PORT_TUIC=%s\n'     "$PORT_TUIC"
+        printf 'PORT_JUICITY=%s\n'  "$PORT_JUICITY"
+        printf 'PORT_MITA_TCP=%s\n' "$PORT_MITA_TCP"
+        printf 'PORT_MITA_UDP=%s\n' "$PORT_MITA_UDP"
+      } > "$ports_env"
+    )
+    chmod 600 "$ports_env" 2>/dev/null || true
+  fi
+}
 
 # ============================================================================
 # 通用输出
@@ -98,18 +166,16 @@ gen_shortid() {
 prepare_render_credentials() {
   XRAY_UUID="$(gen_uuid)"
   HY2_PASSWORD="$(gen_password)"
+  TROJAN_PASSWORD="$(gen_password)"
   TUIC_UUID="$(gen_uuid)"
   TUIC_PASSWORD="$(gen_password)"
   JUICITY_UUID="$(gen_uuid)"
   JUICITY_PASSWORD="$(gen_password)"
   MITA_PASSWORD="$(gen_password)"
   REALITY_SHORT_ID="$(gen_shortid)"
-  # REALITY 密钥对、VLESS-Encryption 密钥：render-only 用占位，install 时由 xray 生成
+  # REALITY 密钥对：render-only 用占位，install 时由 xray 生成
   REALITY_PRIVATE_KEY="REPLACE_WITH_XRAY_X25519_PRIVATE_KEY"
   REALITY_PUBLIC_KEY="REPLACE_WITH_XRAY_X25519_PUBLIC_KEY"
-  VLESSENC_KEY="REPLACE_WITH_X25519_KEY"
-  VLESSENC_DECRYPTION="mlkem768x25519plus.native.600s.${VLESSENC_KEY}"
-  VLESSENC_ENCRYPTION="mlkem768x25519plus.native.600s.${VLESSENC_KEY}"
   # juicity 自签证书：install 阶段读取 PEM 内容填入；render 用占位
   JUICITY_CERT="REPLACE_WITH_CERT_PEM"
   JUICITY_KEY="REPLACE_WITH_KEY_PEM"
@@ -122,14 +188,14 @@ render_xray() {
   jq -n \
     --argjson portReality "$PORT_REALITY" \
     --argjson portXhttp "$PORT_XHTTP" \
-    --argjson portEnc "$PORT_VLESSENC" \
+    --argjson portTrojan "$PORT_TROJAN" \
     --arg id "$XRAY_UUID" \
     --arg privkey "$REALITY_PRIVATE_KEY" \
     --arg dest "$REALITY_DEST" \
     --arg sni "$REALITY_SERVERNAME" \
     --arg sid "$REALITY_SHORT_ID" \
     --arg xhttpPath "$XHTTP_PATH" \
-    --arg enc "$VLESSENC_DECRYPTION" \
+    --arg trojanpass "$TROJAN_PASSWORD" \
     '{
       "log": { "loglevel": "warning" },
       "inbounds": [
@@ -180,16 +246,25 @@ render_xray() {
           }
         },
         {
-          "tag": "vless-encryption",
+          "tag": "trojan-reality",
           "listen": "0.0.0.0",
-          "port": $portEnc,
-          "protocol": "vless",
-          "decryption": $enc,
+          "port": $portTrojan,
+          "protocol": "trojan",
           "settings": {
-            "clients": [ { "id": $id } ],
-            "decryption": "none"
+            "clients": [ { "password": $trojanpass } ]
           },
-          "streamSettings": { "network": "tcp", "security": "none" }
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": $dest,
+              "xver": 0,
+              "serverNames": [ $sni ],
+              "privateKey": $privkey,
+              "shortIds": [ $sid ]
+            }
+          }
         }
       ],
       "outbounds": [
@@ -309,7 +384,7 @@ build_share_links() {
   local ip="$1"
   LINK_REALITY="vless://${XRAY_UUID}@${ip}:${PORT_REALITY}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SERVERNAME}&fp=${REALITY_FINGERPRINT}&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#reality"
   LINK_XHTTP="vless://${XRAY_UUID}@${ip}:${PORT_XHTTP}?encryption=none&security=reality&sni=${REALITY_SERVERNAME}&fp=${REALITY_FINGERPRINT}&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=xhttp&path=${XHTTP_PATH}#xhttp"
-  LINK_VLESSENC="vless://${XRAY_UUID}@${ip}:${PORT_VLESSENC}?encryption=${VLESSENC_ENCRYPTION}&security=none&type=tcp#vlessenc"
+  LINK_TROJAN="trojan://${TROJAN_PASSWORD}@${ip}:${PORT_TROJAN}?security=reality&sni=${REALITY_SERVERNAME}&fp=${REALITY_FINGERPRINT}&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#trojan"
   LINK_HY2="hysteria2://${HY2_PASSWORD}@${ip}:${PORT_HY2}/?sni=${REALITY_SERVERNAME}&insecure=1#hysteria2"
   LINK_TUIC="tuic://${TUIC_UUID}:${TUIC_PASSWORD}@${ip}:${PORT_TUIC}?sni=${REALITY_SERVERNAME}&congestion_control=${TUIC_CONGESTION}&insecure=1#tuic"
   LINK_JUICITY="juicity://${JUICITY_UUID}:${JUICITY_PASSWORD}@${ip}:${PORT_JUICITY}?congestion_control=${JUICITY_CONGESTION}&sni=${REALITY_SERVERNAME}&allowInsecure=1#juicity"
@@ -390,7 +465,7 @@ h1{font-size:20px;margin:0 0 4px}
 HEAD
     share_card "①" "VLESS-REALITY (Vision)" "Xray" "TCP ${PORT_REALITY}" "$LINK_REALITY"
     share_card "②" "VLESS-XHTTP (REALITY)" "Xray" "TCP ${PORT_XHTTP}" "$LINK_XHTTP"
-    share_card "③" "VLESS-Encryption (mlkem768)" "Xray" "TCP ${PORT_VLESSENC}" "$LINK_VLESSENC"
+    share_card "③" "Trojan (REALITY)" "Xray" "TCP ${PORT_TROJAN}" "$LINK_TROJAN"
     share_card "④" "Hysteria2" "sing-box" "UDP ${PORT_HY2}" "$LINK_HY2"
     share_card "⑤" "TUIC v5" "sing-box" "UDP ${PORT_TUIC}" "$LINK_TUIC"
     share_card "⑥" "Juicity" "juicity-server" "UDP ${PORT_JUICITY}" "$LINK_JUICITY"
@@ -407,10 +482,10 @@ TAIL
 
 print_share_links() {
   local ip="$1"
-  info "节点分享链接（服务器: $ip）："
+  info "节点分享链接（服务器: ${ip}）："
   printf '%s\n' "$LINK_REALITY"
   printf '%s\n' "$LINK_XHTTP"
-  printf '%s\n' "$LINK_VLESSENC"
+  printf '%s\n' "$LINK_TROJAN"
   printf '%s\n' "$LINK_HY2"
   printf '%s\n' "$LINK_TUIC"
   printf '%s\n' "$LINK_JUICITY"
@@ -423,6 +498,7 @@ print_share_links() {
 cmd_gen_config() {
   command -v jq >/dev/null 2>&1 || die "gen-config 需要 jq，请先安装 jq"
   prepare_render_credentials
+  resolve_ports
   mkdir -p "$BUILD_DIR/xray" "$BUILD_DIR/singbox" "$BUILD_DIR/juicity" "$BUILD_DIR/mita"
 
   render_xray     > "$BUILD_DIR/xray/config.json"
@@ -443,7 +519,7 @@ cmd_gen_config() {
   printf '  %s\n' "$BUILD_DIR/juicity/config.json"
   printf '  %s\n' "$BUILD_DIR/mita/config.json"
   printf '  %s\n' "$BUILD_DIR/share/index.html"
-  info "REALITY 私钥 / VLESS-Encryption 密钥 / 自签证书为占位；install 阶段由 xray / openssl 生成。"
+  info "REALITY 私钥 / 自签证书为占位；install 阶段由 xray / openssl 生成。"
 }
 
 # ============================================================================
@@ -589,16 +665,6 @@ derive_reality_keys() {
   if [ -n "$pub" ];  then REALITY_PUBLIC_KEY="$pub";   else warn "REALITY 公钥解析失败，保留占位"; fi
 }
 
-# xray vlessenc 输出里取 decryption（服务端）与 encryption（客户端）
-derive_vlessenc() {
-  local bin="$1" out dec enc
-  out="$("$bin" vlessenc 2>/dev/null || true)"
-  dec="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /decryption/ {print $2; exit}' | tr -d '"')"
-  enc="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /encryption/ {print $2; exit}' | tr -d '"')"
-  if [ -n "$dec" ]; then VLESSENC_DECRYPTION="$dec"; else warn "VLESS 服务端 decryption 解析失败，保留占位"; fi
-  if [ -n "$enc" ]; then VLESSENC_ENCRYPTION="$enc"; else warn "VLESS 客户端 encryption 解析失败，保留占位"; fi
-}
-
 write_credentials_file() {
   local f="$INSTALL_DIR/credentials.env"
   mkdir -p "$INSTALL_DIR"
@@ -616,8 +682,7 @@ write_credentials_file() {
       printf "REALITY_PRIVATE_KEY='%s'\n" "$REALITY_PRIVATE_KEY"
       printf "REALITY_PUBLIC_KEY='%s'\n"  "$REALITY_PUBLIC_KEY"
       printf "REALITY_SHORT_ID='%s'\n"    "$REALITY_SHORT_ID"
-      printf "VLESSENC_DECRYPTION='%s'\n" "$VLESSENC_DECRYPTION"
-      printf "VLESSENC_ENCRYPTION='%s'\n" "$VLESSENC_ENCRYPTION"
+      printf "TROJAN_PASSWORD='%s'\n"     "$TROJAN_PASSWORD"
     } > "$f"
   )
   chmod 600 "$f"
@@ -707,7 +772,7 @@ configure_firewall() {
     info "配置 ufw 防火墙规则"
     ufw allow "$PORT_REALITY/tcp"  >/dev/null 2>&1 || true
     ufw allow "$PORT_XHTTP/tcp"    >/dev/null 2>&1 || true
-    ufw allow "$PORT_VLESSENC/tcp" >/dev/null 2>&1 || true
+    ufw allow "$PORT_TROJAN/tcp"   >/dev/null 2>&1 || true
     ufw allow "$PORT_MITA_TCP/tcp" >/dev/null 2>&1 || true
     ufw allow "$PORT_HY2/udp"      >/dev/null 2>&1 || true
     ufw allow "$PORT_TUIC/udp"     >/dev/null 2>&1 || true
@@ -717,7 +782,7 @@ configure_firewall() {
     info "配置 firewalld 规则"
     firewall-cmd --permanent --add-port="$PORT_REALITY/tcp"  >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="$PORT_XHTTP/tcp"    >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port="$PORT_VLESSENC/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_TROJAN/tcp"   >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="$PORT_MITA_TCP/tcp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="$PORT_HY2/udp"      >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="$PORT_TUIC/udp"     >/dev/null 2>&1 || true
@@ -725,7 +790,7 @@ configure_firewall() {
     firewall-cmd --permanent --add-port="$PORT_MITA_UDP/udp" >/dev/null 2>&1 || true
     firewall-cmd --reload >/dev/null 2>&1 || true
   else
-    warn "未检测到 ufw / firewalld，跳过防火墙配置；请自行放行 TCP ${PORT_REALITY}/${PORT_XHTTP}/${PORT_VLESSENC}/${PORT_MITA_TCP} 与 UDP ${PORT_HY2}/${PORT_TUIC}/${PORT_JUICITY}/${PORT_MITA_UDP}"
+    warn "未检测到 ufw / firewalld，跳过防火墙配置；请自行放行 TCP ${PORT_REALITY}/${PORT_XHTTP}/${PORT_TROJAN}/${PORT_MITA_TCP} 与 UDP ${PORT_HY2}/${PORT_TUIC}/${PORT_JUICITY}/${PORT_MITA_UDP}"
   fi
 }
 
@@ -753,9 +818,9 @@ cmd_install() {
   mita_bin="$(find_binary mita)"             || die "未找到 mita 二进制"
 
   prepare_render_credentials
+  resolve_ports
   generate_self_signed_cert
   derive_reality_keys "$xray_bin"
-  derive_vlessenc "$xray_bin"
   write_credentials_file
   write_configs_to "$INSTALL_DIR"
   install_systemd_units "$xray_bin" "$singbox_bin" "$juicity_bin" "$mita_bin"
@@ -786,6 +851,11 @@ cmd_install() {
 
 cmd_status() {
   local svc
+  # 载入安装时持久化的端口（重装复用 / status 展示需真实端口）
+  if [ -f "$INSTALL_DIR/ports.env" ]; then
+    # shellcheck disable=SC1090
+    . "$INSTALL_DIR/ports.env"
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     for svc in xray singbox juicity mita; do
       systemctl status "$svc" --no-pager -l 2>/dev/null || true
@@ -796,7 +866,7 @@ cmd_status() {
   info "端口规划（4 内核 / 7 协议）："
   printf '  ① VLESS-REALITY    Xray          TCP %s\n' "$PORT_REALITY"
   printf '  ② VLESS-XHTTP      Xray          TCP %s\n' "$PORT_XHTTP"
-  printf '  ③ VLESS-Encryption Xray          TCP %s\n' "$PORT_VLESSENC"
+  printf '  ③ Trojan-REALITY   Xray          TCP %s\n' "$PORT_TROJAN"
   printf '  ④ Hysteria2        sing-box      UDP %s\n' "$PORT_HY2"
   printf '  ⑤ TUIC v5          sing-box      UDP %s\n' "$PORT_TUIC"
   printf '  ⑥ Juicity          juicity-server UDP %s\n' "$PORT_JUICITY"
@@ -805,9 +875,14 @@ cmd_status() {
 
 cmd_share() {
   local f="$INSTALL_DIR/credentials.env" ip
-  [ -f "$f" ] || die "未找到 $f，请先运行 install"
+  [ -f "$f" ] || die "未找到 ${f}，请先运行 install"
   # shellcheck disable=SC1090
   . "$f"
+  # 载入安装时持久化的端口，保证分享链接端口与监听一致
+  if [ -f "$INSTALL_DIR/ports.env" ]; then
+    # shellcheck disable=SC1090
+    . "$INSTALL_DIR/ports.env"
+  fi
   ip="$(get_server_ip)"
   build_share_links "$ip"
   print_share_links "$ip"
@@ -828,7 +903,7 @@ cmd_uninstall() {
   done
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload || true; fi
   rm -rf "$INSTALL_DIR"
-  info "已停止并清理服务与配置（$INSTALL_DIR）。二进制目录 $BIN_DIR 请按需手动删除。"
+  info "已停止并清理服务与配置（${INSTALL_DIR}）。二进制目录 $BIN_DIR 请按需手动删除。"
 }
 
 cmd_update() {
@@ -860,7 +935,7 @@ singbox-deploy（M2+M3 · 7 协议完整可部署版）— 用法: $(basename "$
 协议（4 内核 / 7 协议）：
   ① VLESS + REALITY (Vision)      Xray           TCP  $PORT_REALITY
   ② VLESS + XHTTP (REALITY)       Xray           TCP  $PORT_XHTTP
-  ③ VLESS-Encryption (mlkem768)   Xray           TCP  $PORT_VLESSENC
+  ③ Trojan + REALITY              Xray           TCP  $PORT_TROJAN
   ④ Hysteria2                     sing-box       UDP  $PORT_HY2
   ⑤ TUIC v5                       sing-box       UDP  $PORT_TUIC
   ⑥ Juicity                       juicity-server UDP  $PORT_JUICITY
