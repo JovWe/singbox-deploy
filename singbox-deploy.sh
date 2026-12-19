@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 #
-# singbox-deploy.sh — M1：骨架 + 主线五协议配置生成
+# singbox-deploy.sh — M2+M3：7 协议完整可部署版
 #
-#   ① VLESS + REALITY (Vision)      Xray       TCP  ${PORT_REALITY}
-#   ② VLESS + XHTTP (REALITY)       Xray       TCP  ${PORT_XHTTP}
-#   ③ VLESS-Encryption (mlkem768)   Xray       TCP  ${PORT_VLESSENC}
-#   ④ Hysteria2                     sing-box   UDP  ${PORT_HY2}
-#   ⑤ TUIC v5                       sing-box   UDP  ${PORT_TUIC}
+#   ① VLESS + REALITY (Vision)      Xray          TCP  ${PORT_REALITY}
+#   ② VLESS + XHTTP (REALITY)       Xray          TCP  ${PORT_XHTTP}
+#   ③ VLESS-Encryption (mlkem768)   Xray          TCP  ${PORT_VLESSENC}
+#   ④ Hysteria2                     sing-box      UDP  ${PORT_HY2}
+#   ⑤ TUIC v5                       sing-box      UDP  ${PORT_TUIC}
+#   ⑥ Juicity                       juicity-server UDP ${PORT_JUICITY}
+#   ⑦ Mieru (mita)                  mita          TCP ${PORT_MITA_TCP} / UDP ${PORT_MITA_UDP}
 #
 # 说明：
-#   - 本脚本在 macOS / 非 root 环境仅支持 `gen-config`（渲染配置 + 静态校验）；
+#   - 本脚本在 macOS / 非 root 环境仅支持 `gen-config`（渲染配置 + 静态校验 + 分享页）；
 #   - install / status / share / uninstall / update 面向 Linux root 真机；
-#   - 凭据（UUID / 密码）全部运行时生成，脚本内无任何硬编码口令（AC8）。
+#     其中 install / update 会按 amd64/arm64 自动下载 4 个内核二进制（本机不执行下载）。
+#   - 凭据（UUID / 密码 / 密钥）全部运行时生成，脚本内无任何硬编码口令（AC18）。
 #
 set -euo pipefail
 
@@ -23,8 +26,12 @@ PORT_XHTTP=${PORT_XHTTP:-8443}
 PORT_VLESSENC=${PORT_VLESSENC:-9443}
 PORT_HY2=${PORT_HY2:-20000}
 PORT_TUIC=${PORT_TUIC:-20001}
+PORT_JUICITY=${PORT_JUICITY:-20002}
+PORT_MITA_TCP=${PORT_MITA_TCP:-20003}
+PORT_MITA_UDP=${PORT_MITA_UDP:-20004}
 REALITY_DEST=${REALITY_DEST:-"www.microsoft.com:443"}
 REALITY_SERVERNAME=${REALITY_SERVERNAME:-"www.microsoft.com"}
+REALITY_FINGERPRINT=${REALITY_FINGERPRINT:-"chrome"}
 XHTTP_PATH=${XHTTP_PATH:-"/xhttp"}
 CERT_PATH=${CERT_PATH:-"/etc/singbox-deploy/certs/fullchain.pem"}
 KEY_PATH=${KEY_PATH:-"/etc/singbox-deploy/certs/privkey.pem"}
@@ -33,6 +40,8 @@ BIN_DIR=${BIN_DIR:-"/opt/singbox-deploy/bin"}
 BUILD_DIR=${BUILD_DIR:-"build"}
 HY2_MASQUERADE=${HY2_MASQUERADE:-"https://www.bing.com"}
 TUIC_CONGESTION=${TUIC_CONGESTION:-"bbr"}
+JUICITY_CONGESTION=${JUICITY_CONGESTION:-"bbr"}
+MITA_USER=${MITA_USER:-"user1"}
 
 # ---- 载入 config.conf ----
 if [ -f "$SCRIPT_DIR/config.conf" ]; then
@@ -91,11 +100,19 @@ prepare_render_credentials() {
   HY2_PASSWORD="$(gen_password)"
   TUIC_UUID="$(gen_uuid)"
   TUIC_PASSWORD="$(gen_password)"
+  JUICITY_UUID="$(gen_uuid)"
+  JUICITY_PASSWORD="$(gen_password)"
+  MITA_PASSWORD="$(gen_password)"
   REALITY_SHORT_ID="$(gen_shortid)"
-  # REALITY 私钥、VLESS-Encryption 密钥：render-only 用占位，install 时生成
+  # REALITY 密钥对、VLESS-Encryption 密钥：render-only 用占位，install 时由 xray 生成
   REALITY_PRIVATE_KEY="REPLACE_WITH_XRAY_X25519_PRIVATE_KEY"
+  REALITY_PUBLIC_KEY="REPLACE_WITH_XRAY_X25519_PUBLIC_KEY"
   VLESSENC_KEY="REPLACE_WITH_X25519_KEY"
   VLESSENC_DECRYPTION="mlkem768x25519plus.native.600s.${VLESSENC_KEY}"
+  VLESSENC_ENCRYPTION="mlkem768x25519plus.native.600s.${VLESSENC_KEY}"
+  # juicity 自签证书：install 阶段读取 PEM 内容填入；render 用占位
+  JUICITY_CERT="REPLACE_WITH_CERT_PEM"
+  JUICITY_KEY="REPLACE_WITH_KEY_PEM"
 }
 
 # ============================================================================
@@ -233,23 +250,200 @@ render_singbox() {
 }
 
 # ============================================================================
-# gen-config：仅渲染配置，不安装、不启动（AC4）
+# juicity 配置渲染（⑥）
+# ============================================================================
+render_juicity() {
+  jq -n \
+    --arg listen ":$PORT_JUICITY" \
+    --arg uuid "$JUICITY_UUID" \
+    --arg pass "$JUICITY_PASSWORD" \
+    --arg cert "$CERT_PATH" \
+    --arg key "$KEY_PATH" \
+    --arg cc "$JUICITY_CONGESTION" \
+    '{
+      "listen": $listen,
+      "users": { ($uuid): $pass },
+      "certificate": $cert,
+      "private_key": $key,
+      "congestion_control": $cc,
+      "log_level": "info"
+    }'
+}
+
+# ============================================================================
+# mita / mieru 配置渲染（⑦）
+# ============================================================================
+render_mita() {
+  jq -n \
+    --arg tcpPort "${PORT_MITA_TCP}-${PORT_MITA_TCP}" \
+    --arg udpPort "${PORT_MITA_UDP}-${PORT_MITA_UDP}" \
+    --arg user "$MITA_USER" \
+    --arg pass "$MITA_PASSWORD" \
+    '{
+      "portBindings": [
+        { "portRange": $tcpPort, "protocol": "TCP" },
+        { "portRange": $udpPort, "protocol": "UDP" }
+      ],
+      "users": [ { "name": $user, "password": $pass } ],
+      "loggingLevel": "INFO"
+    }'
+}
+
+# ============================================================================
+# 分享页：HTML + 二维码（有 qrencode 则内联，无则仅链接）
+# ============================================================================
+html_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+# 用 qrencode 生成 PNG 并 base64 内联为 data URI；不可用则返回非 0
+qr_data_uri() {
+  local txt="$1" b64
+  command -v qrencode >/dev/null 2>&1 || return 1
+  b64="$(printf '%s' "$txt" | qrencode -t PNG -r 4 -o - 2>/dev/null | base64 | tr -d '\n')" || return 1
+  [ -n "$b64" ] || return 1
+  printf '%s' "$b64"
+}
+
+build_share_links() {
+  local ip="$1"
+  LINK_REALITY="vless://${XRAY_UUID}@${ip}:${PORT_REALITY}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SERVERNAME}&fp=${REALITY_FINGERPRINT}&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#reality"
+  LINK_XHTTP="vless://${XRAY_UUID}@${ip}:${PORT_XHTTP}?encryption=none&security=reality&sni=${REALITY_SERVERNAME}&fp=${REALITY_FINGERPRINT}&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=xhttp&path=${XHTTP_PATH}#xhttp"
+  LINK_VLESSENC="vless://${XRAY_UUID}@${ip}:${PORT_VLESSENC}?encryption=${VLESSENC_ENCRYPTION}&security=none&type=tcp#vlessenc"
+  LINK_HY2="hysteria2://${HY2_PASSWORD}@${ip}:${PORT_HY2}/?sni=${REALITY_SERVERNAME}&insecure=1#hysteria2"
+  LINK_TUIC="tuic://${TUIC_UUID}:${TUIC_PASSWORD}@${ip}:${PORT_TUIC}?sni=${REALITY_SERVERNAME}&congestion_control=${TUIC_CONGESTION}&insecure=1#tuic"
+  LINK_JUICITY="juicity://${JUICITY_UUID}:${JUICITY_PASSWORD}@${ip}:${PORT_JUICITY}?congestion_control=${JUICITY_CONGESTION}&sni=${REALITY_SERVERNAME}&allowInsecure=1#juicity"
+  MITA_TEXT="mieru 客户端手动填写：服务器 ${ip}，端口 ${PORT_MITA_TCP}(TCP)/${PORT_MITA_UDP}(UDP)，用户名 ${MITA_USER}，密码 ${MITA_PASSWORD}（Mieru 无标准分享 URI）"
+}
+
+share_card() {
+  local num="$1" name="$2" core="$3" port="$4" link="$5"
+  local esc qr qr_b64
+  esc="$(html_escape "$link")"
+  qr=""
+  if qr_b64="$(qr_data_uri "$link")"; then
+    qr="<img class=\"qr\" alt=\"QR\" src=\"data:image/png;base64,${qr_b64}\">"
+  fi
+  cat <<CARD
+    <div class="card">
+      <div class="cnum">$num</div>
+      <div class="cmeta">
+        <div class="cname">$name</div>
+        <div class="csub">$core · $port</div>
+      </div>
+      <div class="clink"><code>$esc</code></div>
+      <div class="cqr">$qr</div>
+    </div>
+CARD
+}
+
+mita_card() {
+  local num="$1" esc
+  esc="$(html_escape "$MITA_TEXT")"
+  cat <<CARD
+    <div class="card">
+      <div class="cnum">$num</div>
+      <div class="cmeta">
+        <div class="cname">Mieru (mita)</div>
+        <div class="csub">mita · TCP ${PORT_MITA_TCP} / UDP ${PORT_MITA_UDP}</div>
+      </div>
+      <div class="clink"><code>$esc</code></div>
+      <div class="cqr"></div>
+    </div>
+CARD
+}
+
+generate_share_page() {
+  local out="$1" ip="$2" dir
+  build_share_links "$ip"
+  dir="$(dirname "$out")"
+  mkdir -p "$dir"
+  {
+    cat <<'HEAD'
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>singbox-deploy 节点分享</title>
+<style>
+:root{--bg:#0b0f14;--panel:#141b22;--line:#27313b;--fg:#e6edf3;--mut:#8b949e;--acc:#58a6ff;--cy:#39c5cf}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,"PingFang SC",Segoe UI,Arial,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:24px 20px 60px}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:var(--mut);font-size:12.5px;margin:0 0 18px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 15px;display:grid;grid-template-columns:34px 1fr;gap:10px}
+.cnum{font-weight:800;color:var(--acc);font-size:16px}
+.cname{font-weight:800;font-size:14px}
+.csub{color:var(--cy);font-size:11.5px;font-family:ui-monospace,monospace;margin-top:2px}
+.clink{grid-column:1 / -1;margin-top:6px}
+.clink code{display:block;word-break:break-all;background:#0f151b;border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:#9bd1ff;font-size:12px}
+.cqr{grid-column:1 / -1;margin-top:6px}
+.cqr img{width:150px;height:150px;background:#fff;border-radius:8px;padding:6px}
+.foot{color:var(--mut);font-size:11.5px;margin-top:18px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+</style>
+</head><body><div class="wrap">
+<h1>singbox-deploy 节点分享</h1>
+<p class="sub">7 协议 · 4 内核 · 本页含凭据，请妥善保管</p>
+<div class="grid">
+HEAD
+    share_card "①" "VLESS-REALITY (Vision)" "Xray" "TCP ${PORT_REALITY}" "$LINK_REALITY"
+    share_card "②" "VLESS-XHTTP (REALITY)" "Xray" "TCP ${PORT_XHTTP}" "$LINK_XHTTP"
+    share_card "③" "VLESS-Encryption (mlkem768)" "Xray" "TCP ${PORT_VLESSENC}" "$LINK_VLESSENC"
+    share_card "④" "Hysteria2" "sing-box" "UDP ${PORT_HY2}" "$LINK_HY2"
+    share_card "⑤" "TUIC v5" "sing-box" "UDP ${PORT_TUIC}" "$LINK_TUIC"
+    share_card "⑥" "Juicity" "juicity-server" "UDP ${PORT_JUICITY}" "$LINK_JUICITY"
+    mita_card "⑦"
+    cat <<'TAIL'
+</div>
+<p class="foot">②③ 需 Xray 客户端按参数手动导入；Mieru 无标准 URI，需手动填写；二维码由 qrencode 生成（可选）。</p>
+</div></body></html>
+TAIL
+  } > "$out"
+  chmod 600 "$out" 2>/dev/null || true
+  info "分享页已生成: $out"
+}
+
+print_share_links() {
+  local ip="$1"
+  info "节点分享链接（服务器: $ip）："
+  printf '%s\n' "$LINK_REALITY"
+  printf '%s\n' "$LINK_XHTTP"
+  printf '%s\n' "$LINK_VLESSENC"
+  printf '%s\n' "$LINK_HY2"
+  printf '%s\n' "$LINK_TUIC"
+  printf '%s\n' "$LINK_JUICITY"
+  printf '%s\n' "$MITA_TEXT"
+}
+
+# ============================================================================
+# gen-config：仅渲染配置 + 分享页，不安装、不启动（AC12 / AC16）
 # ============================================================================
 cmd_gen_config() {
   command -v jq >/dev/null 2>&1 || die "gen-config 需要 jq，请先安装 jq"
   prepare_render_credentials
-  mkdir -p "$BUILD_DIR/xray" "$BUILD_DIR/singbox"
+  mkdir -p "$BUILD_DIR/xray" "$BUILD_DIR/singbox" "$BUILD_DIR/juicity" "$BUILD_DIR/mita"
 
-  render_xray    > "$BUILD_DIR/xray/config.json"
-  render_singbox > "$BUILD_DIR/singbox/config.json"
+  render_xray     > "$BUILD_DIR/xray/config.json"
+  render_singbox  > "$BUILD_DIR/singbox/config.json"
+  render_juicity  > "$BUILD_DIR/juicity/config.json"
+  render_mita     > "$BUILD_DIR/mita/config.json"
 
-  jq empty "$BUILD_DIR/xray/config.json"    || die "生成的 Xray 配置不是合法 JSON"
-  jq empty "$BUILD_DIR/singbox/config.json" || die "生成的 sing-box 配置不是合法 JSON"
+  local d
+  for d in xray singbox juicity mita; do
+    jq empty "$BUILD_DIR/$d/config.json" || die "生成的 $d 配置不是合法 JSON"
+  done
+
+  generate_share_page "$BUILD_DIR/share/index.html" "YOUR_SERVER_IP"
 
   info "已生成配置（render-only：未安装任何二进制、未启动任何服务）"
   printf '  %s\n' "$BUILD_DIR/xray/config.json"
   printf '  %s\n' "$BUILD_DIR/singbox/config.json"
-  info "REALITY 私钥 / 自签证书为占位；install 阶段将由 xray x25519 / openssl 生成。"
+  printf '  %s\n' "$BUILD_DIR/juicity/config.json"
+  printf '  %s\n' "$BUILD_DIR/mita/config.json"
+  printf '  %s\n' "$BUILD_DIR/share/index.html"
+  info "REALITY 私钥 / VLESS-Encryption 密钥 / 自签证书为占位；install 阶段由 xray / openssl 生成。"
 }
 
 # ============================================================================
@@ -257,6 +451,113 @@ cmd_gen_config() {
 # ============================================================================
 require_root()  { [ "$(id -u)" = "0" ] || die "该命令需要 root 权限，请用 sudo 运行"; }
 require_linux() { [ "$(uname -s)" = "Linux" ] || die "该命令仅在 Linux 上运行；本机渲染请用: bash $0 gen-config"; }
+
+detect_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)  printf 'amd64\n' ;;
+    aarch64|arm64) printf 'arm64\n' ;;
+    *) die "不支持的系统架构: $(uname -m)（仅支持 amd64 / arm64）" ;;
+  esac
+}
+
+fetch_url() {
+  local url="$1" out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --connect-timeout 15 -o "$out" "$url" || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$out" "$url" || return 1
+  else
+    die "下载需要 curl 或 wget"
+  fi
+}
+
+gh_latest_tag() {
+  local repo="$1" tag
+  tag="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
+    | jq -r '.tag_name // empty' 2>/dev/null || true)"
+  printf '%s\n' "$tag"
+}
+
+# ---- 4 内核二进制下载（amd64 / arm64 自动；AC14 锚点：Xray-linux / sing-box / juicity-linux / mita_）----
+download_xray() {
+  local arch asset tmp
+  arch="$(detect_arch)"
+  case "$arch" in
+    amd64) asset="Xray-linux-64.zip" ;;
+    arm64) asset="Xray-linux-arm64-v8a.zip" ;;
+  esac
+  tmp="$(mktemp -d)"
+  info "下载 Xray 二进制: $asset"
+  fetch_url "https://github.com/XTLS/Xray-core/releases/latest/download/$asset" "$tmp/xray.zip" \
+    || die "下载 Xray 失败"
+  unzip -q "$tmp/xray.zip" -d "$tmp/x" || die "解压 Xray 失败"
+  install -m 0755 "$tmp/x/xray" "$BIN_DIR/xray" || die "安装 xray 二进制失败"
+  rm -rf "$tmp"
+}
+
+download_singbox() {
+  local arch suf tag ver asset tmp bin
+  arch="$(detect_arch)"
+  tag="$(gh_latest_tag SagerNet/sing-box)"
+  [ -n "$tag" ] || die "获取 sing-box 最新版本失败（请检查网络 / jq）"
+  ver="${tag#v}"
+  case "$arch" in amd64) suf="amd64" ;; arm64) suf="arm64" ;; esac
+  asset="sing-box-${ver}-linux-${suf}.tar.gz"
+  tmp="$(mktemp -d)"
+  info "下载 sing-box 二进制: $asset"
+  fetch_url "https://github.com/SagerNet/sing-box/releases/download/${tag}/${asset}" "$tmp/sb.tar.gz" \
+    || die "下载 sing-box 失败"
+  tar -xzf "$tmp/sb.tar.gz" -C "$tmp" || die "解压 sing-box 失败"
+  bin="$(find "$tmp" -type f -name 'sing-box' | head -n1)"
+  [ -n "$bin" ] || die "sing-box 压缩包内未找到 sing-box"
+  install -m 0755 "$bin" "$BIN_DIR/sing-box" || die "安装 sing-box 二进制失败"
+  rm -rf "$tmp"
+}
+
+download_juicity() {
+  local arch asset tmp bin
+  arch="$(detect_arch)"
+  case "$arch" in
+    amd64) asset="juicity-linux-x86_64.zip" ;;
+    arm64) asset="juicity-linux-arm64.zip" ;;
+  esac
+  tmp="$(mktemp -d)"
+  info "下载 juicity 二进制: $asset"
+  fetch_url "https://github.com/juicity/juicity/releases/latest/download/$asset" "$tmp/juicity.zip" \
+    || die "下载 juicity 失败"
+  unzip -q "$tmp/juicity.zip" -d "$tmp/j" || die "解压 juicity 失败"
+  bin="$(find "$tmp/j" -type f -name 'juicity-server' | head -n1)"
+  [ -n "$bin" ] || die "juicity 压缩包内未找到 juicity-server"
+  install -m 0755 "$bin" "$BIN_DIR/juicity-server" || die "安装 juicity-server 失败"
+  rm -rf "$tmp"
+}
+
+download_mita() {
+  local arch suf tag ver asset tmp bin
+  arch="$(detect_arch)"
+  tag="$(gh_latest_tag enfein/mieru)"
+  [ -n "$tag" ] || die "获取 mita 最新版本失败（请检查网络 / jq）"
+  ver="${tag#v}"
+  case "$arch" in amd64) suf="amd64" ;; arm64) suf="arm64" ;; esac
+  asset="mita_${ver}_linux_${suf}.tar.gz"
+  tmp="$(mktemp -d)"
+  info "下载 mita 二进制: $asset"
+  fetch_url "https://github.com/enfein/mieru/releases/download/${tag}/${asset}" "$tmp/mita.tar.gz" \
+    || die "下载 mita 失败"
+  tar -xzf "$tmp/mita.tar.gz" -C "$tmp" || die "解压 mita 失败"
+  bin="$(find "$tmp" -type f -name 'mita' | head -n1)"
+  [ -n "$bin" ] || die "mita 压缩包内未找到 mita"
+  install -m 0755 "$bin" "$BIN_DIR/mita" || die "安装 mita 失败"
+  rm -rf "$tmp"
+}
+
+ensure_binaries() {
+  mkdir -p "$BIN_DIR"
+  if [ ! -x "$BIN_DIR/xray" ];          then download_xray;    fi
+  if [ ! -x "$BIN_DIR/sing-box" ];      then download_singbox; fi
+  if [ ! -x "$BIN_DIR/juicity-server" ]; then download_juicity; fi
+  if [ ! -x "$BIN_DIR/mita" ];          then download_mita;    fi
+}
 
 find_binary() {
   local name="$1" p
@@ -278,10 +579,24 @@ generate_self_signed_cert() {
   fi
 }
 
-derive_reality_private_key() {
-  local bin="$1" out
+# xray x25519 输出里取 Private / Public key
+derive_reality_keys() {
+  local bin="$1" out priv pub
   out="$("$bin" x25519 2>/dev/null || true)"
-  printf '%s\n' "$out" | awk '/[Pp]rivate/{print $NF; exit}'
+  priv="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /private/ {print $2; exit}')"
+  pub="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /public/ {print $2; exit}')"
+  if [ -n "$priv" ]; then REALITY_PRIVATE_KEY="$priv"; else warn "REALITY 私钥解析失败，保留占位"; fi
+  if [ -n "$pub" ];  then REALITY_PUBLIC_KEY="$pub";   else warn "REALITY 公钥解析失败，保留占位"; fi
+}
+
+# xray vlessenc 输出里取 decryption（服务端）与 encryption（客户端）
+derive_vlessenc() {
+  local bin="$1" out dec enc
+  out="$("$bin" vlessenc 2>/dev/null || true)"
+  dec="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /decryption/ {print $2; exit}' | tr -d '"')"
+  enc="$(printf '%s\n' "$out" | awk -F': ' 'tolower($1) ~ /encryption/ {print $2; exit}' | tr -d '"')"
+  if [ -n "$dec" ]; then VLESSENC_DECRYPTION="$dec"; else warn "VLESS 服务端 decryption 解析失败，保留占位"; fi
+  if [ -n "$enc" ]; then VLESSENC_ENCRYPTION="$enc"; else warn "VLESS 客户端 encryption 解析失败，保留占位"; fi
 }
 
 write_credentials_file() {
@@ -290,12 +605,19 @@ write_credentials_file() {
   (
     umask 077
     {
-      printf "XRAY_UUID='%s'\n"      "$XRAY_UUID"
-      printf "HY2_PASSWORD='%s'\n"   "$HY2_PASSWORD"
-      printf "TUIC_UUID='%s'\n"      "$TUIC_UUID"
-      printf "TUIC_PASSWORD='%s'\n"  "$TUIC_PASSWORD"
+      printf "XRAY_UUID='%s'\n"          "$XRAY_UUID"
+      printf "HY2_PASSWORD='%s'\n"       "$HY2_PASSWORD"
+      printf "TUIC_UUID='%s'\n"          "$TUIC_UUID"
+      printf "TUIC_PASSWORD='%s'\n"      "$TUIC_PASSWORD"
+      printf "JUICITY_UUID='%s'\n"       "$JUICITY_UUID"
+      printf "JUICITY_PASSWORD='%s'\n"   "$JUICITY_PASSWORD"
+      printf "MITA_USER='%s'\n"          "$MITA_USER"
+      printf "MITA_PASSWORD='%s'\n"      "$MITA_PASSWORD"
       printf "REALITY_PRIVATE_KEY='%s'\n" "$REALITY_PRIVATE_KEY"
+      printf "REALITY_PUBLIC_KEY='%s'\n"  "$REALITY_PUBLIC_KEY"
       printf "REALITY_SHORT_ID='%s'\n"    "$REALITY_SHORT_ID"
+      printf "VLESSENC_DECRYPTION='%s'\n" "$VLESSENC_DECRYPTION"
+      printf "VLESSENC_ENCRYPTION='%s'\n" "$VLESSENC_ENCRYPTION"
     } > "$f"
   )
   chmod 600 "$f"
@@ -303,14 +625,18 @@ write_credentials_file() {
 
 write_configs_to() {
   local dir="$1"
-  mkdir -p "$dir/xray" "$dir/singbox"
-  render_xray    > "$dir/xray/config.json"
-  render_singbox > "$dir/singbox/config.json"
-  chmod 600 "$dir/xray/config.json" "$dir/singbox/config.json" 2>/dev/null || true
+  mkdir -p "$dir/xray" "$dir/singbox" "$dir/juicity" "$dir/mita"
+  render_xray     > "$dir/xray/config.json"
+  render_singbox  > "$dir/singbox/config.json"
+  render_juicity  > "$dir/juicity/config.json"
+  render_mita     > "$dir/mita/server_config.json"
+  chmod 600 "$dir/xray/config.json" "$dir/singbox/config.json" \
+            "$dir/juicity/config.json" "$dir/mita/server_config.json" 2>/dev/null || true
 }
 
+# 4 个 systemd unit（xray / singbox / juicity / mita；AC15）
 install_systemd_units() {
-  local xray_bin="$1" singbox_bin="$2"
+  local xray_bin="$1" singbox_bin="$2" juicity_bin="$3" mita_bin="$4"
   cat > /etc/systemd/system/xray.service <<UNIT
 [Unit]
 Description=Xray Service (singbox-deploy)
@@ -341,6 +667,73 @@ LimitNOFILE=65535
 [Install]
 WantedBy=multi-user.target
 UNIT
+  cat > /etc/systemd/system/juicity.service <<UNIT
+[Unit]
+Description=juicity-server Service (singbox-deploy)
+After=network.target nss-lookup.target
+
+[Service]
+Type=simple
+ExecStart=$juicity_bin run -c $INSTALL_DIR/juicity/config.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  cat > /etc/systemd/system/mita.service <<UNIT
+[Unit]
+Description=mita Service (singbox-deploy / mieru)
+After=network.target nss-lookup.target
+
+[Service]
+Type=simple
+RuntimeDirectory=mita
+RuntimeDirectoryMode=0755
+ExecStart=$mita_bin run
+ExecStartPost=/bin/sh -c 'sleep 2; $mita_bin replace config /etc/mita/server_config.json && $mita_bin start'
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+configure_firewall() {
+  if command -v ufw >/dev/null 2>&1; then
+    info "配置 ufw 防火墙规则"
+    ufw allow "$PORT_REALITY/tcp"  >/dev/null 2>&1 || true
+    ufw allow "$PORT_XHTTP/tcp"    >/dev/null 2>&1 || true
+    ufw allow "$PORT_VLESSENC/tcp" >/dev/null 2>&1 || true
+    ufw allow "$PORT_MITA_TCP/tcp" >/dev/null 2>&1 || true
+    ufw allow "$PORT_HY2/udp"      >/dev/null 2>&1 || true
+    ufw allow "$PORT_TUIC/udp"     >/dev/null 2>&1 || true
+    ufw allow "$PORT_JUICITY/udp"  >/dev/null 2>&1 || true
+    ufw allow "$PORT_MITA_UDP/udp" >/dev/null 2>&1 || true
+  elif command -v firewall-cmd >/dev/null 2>&1; then
+    info "配置 firewalld 规则"
+    firewall-cmd --permanent --add-port="$PORT_REALITY/tcp"  >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_XHTTP/tcp"    >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_VLESSENC/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_MITA_TCP/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_HY2/udp"      >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_TUIC/udp"     >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_JUICITY/udp"  >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="$PORT_MITA_UDP/udp" >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  else
+    warn "未检测到 ufw / firewalld，跳过防火墙配置；请自行放行 TCP ${PORT_REALITY}/${PORT_XHTTP}/${PORT_VLESSENC}/${PORT_MITA_TCP} 与 UDP ${PORT_HY2}/${PORT_TUIC}/${PORT_JUICITY}/${PORT_MITA_UDP}"
+  fi
+}
+
+get_server_ip() {
+  local ip
+  ip="$(curl -s4 --max-time 3 https://api.ipify.org 2>/dev/null || true)"
+  [ -n "$ip" ] || ip="YOUR_SERVER_IP"
+  printf '%s\n' "$ip"
 }
 
 # ============================================================================
@@ -350,68 +743,88 @@ cmd_install() {
   require_root
   require_linux
   command -v jq >/dev/null 2>&1 || die "install 需要 jq"
-  local xray_bin singbox_bin
-  xray_bin="$(find_binary xray)"       || die "未找到 xray 二进制（放到 $BIN_DIR 或 PATH）"
-  singbox_bin="$(find_binary sing-box)" || die "未找到 sing-box 二进制（放到 $BIN_DIR 或 PATH）"
+  command -v openssl >/dev/null 2>&1 || die "install 需要 openssl"
+
+  local xray_bin singbox_bin juicity_bin mita_bin ip
+  ensure_binaries
+  xray_bin="$(find_binary xray)"             || die "未找到 xray 二进制"
+  singbox_bin="$(find_binary sing-box)"      || die "未找到 sing-box 二进制"
+  juicity_bin="$(find_binary juicity-server)" || die "未找到 juicity-server 二进制"
+  mita_bin="$(find_binary mita)"             || die "未找到 mita 二进制"
 
   prepare_render_credentials
   generate_self_signed_cert
-  REALITY_PRIVATE_KEY="$(derive_reality_private_key "$xray_bin")"
-  [ -n "$REALITY_PRIVATE_KEY" ] || REALITY_PRIVATE_KEY="REPLACE_WITH_XRAY_X25519_PRIVATE_KEY"
-
+  derive_reality_keys "$xray_bin"
+  derive_vlessenc "$xray_bin"
   write_credentials_file
   write_configs_to "$INSTALL_DIR"
-  install_systemd_units "$xray_bin" "$singbox_bin"
+  install_systemd_units "$xray_bin" "$singbox_bin" "$juicity_bin" "$mita_bin"
+
+  # mita：需系统用户 + /etc/mita 默认配置目录（mita run 读此目录；ExecStartPost 载入配置并 start）
+  id mita >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/mita --shell /usr/sbin/nologin mita 2>/dev/null || true
+  install -d -m 0755 /etc/mita
+  cp "$INSTALL_DIR/mita/server_config.json" /etc/mita/server_config.json
+  chmod 644 /etc/mita/server_config.json
 
   systemctl daemon-reload
-  systemctl enable --now xray    >/dev/null 2>&1 || warn "xray 启动异常，请查看 journalctl -u xray"
-  systemctl enable --now singbox >/dev/null 2>&1 || warn "sing-box 启动异常，请查看 journalctl -u singbox"
+  local svc
+  for svc in xray singbox juicity mita; do
+    systemctl enable "$svc" >/dev/null 2>&1 || true
+    systemctl restart "$svc" >/dev/null 2>&1 \
+      || warn "$svc 启动异常，请查看 journalctl -u $svc"
+  done
 
-  info "安装完成。'$0 status' 查看状态，'$0 share' 查看节点。"
+  configure_firewall
+
+  ip="$(get_server_ip)"
+  build_share_links "$ip"
+  generate_share_page "$INSTALL_DIR/share/index.html" "$ip"
+  print_share_links "$ip"
+
+  info "安装完成。'$0 status' 查看状态，'$0 share' 重新生成节点页。"
 }
 
 cmd_status() {
+  local svc
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl status xray    --no-pager -l 2>/dev/null || true
-    systemctl status singbox --no-pager -l 2>/dev/null || true
+    for svc in xray singbox juicity mita; do
+      systemctl status "$svc" --no-pager -l 2>/dev/null || true
+    done
   else
     warn "未找到 systemctl（非 Linux/systemd 环境）"
   fi
-  info "端口规划："
-  printf '  ① VLESS-REALITY    TCP %s\n' "$PORT_REALITY"
-  printf '  ② VLESS-XHTTP      TCP %s\n' "$PORT_XHTTP"
-  printf '  ③ VLESS-Encryption TCP %s\n' "$PORT_VLESSENC"
-  printf '  ④ Hysteria2        UDP %s\n' "$PORT_HY2"
-  printf '  ⑤ TUIC v5          UDP %s\n' "$PORT_TUIC"
+  info "端口规划（4 内核 / 7 协议）："
+  printf '  ① VLESS-REALITY    Xray          TCP %s\n' "$PORT_REALITY"
+  printf '  ② VLESS-XHTTP      Xray          TCP %s\n' "$PORT_XHTTP"
+  printf '  ③ VLESS-Encryption Xray          TCP %s\n' "$PORT_VLESSENC"
+  printf '  ④ Hysteria2        sing-box      UDP %s\n' "$PORT_HY2"
+  printf '  ⑤ TUIC v5          sing-box      UDP %s\n' "$PORT_TUIC"
+  printf '  ⑥ Juicity          juicity-server UDP %s\n' "$PORT_JUICITY"
+  printf '  ⑦ Mieru (mita)     mita          TCP %s / UDP %s\n' "$PORT_MITA_TCP" "$PORT_MITA_UDP"
 }
 
 cmd_share() {
-  local f="$INSTALL_DIR/credentials.env"
+  local f="$INSTALL_DIR/credentials.env" ip
   [ -f "$f" ] || die "未找到 $f，请先运行 install"
   # shellcheck disable=SC1090
   . "$f"
-  local ip
-  ip="$(curl -s4 --max-time 3 https://api.ipify.org 2>/dev/null || true)"
-  [ -n "$ip" ] || ip="YOUR_SERVER_IP"
-  info "节点分享链接（服务器 IP: $ip）："
-  printf 'vless://%s@%s:%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#reality\n' \
-    "$XRAY_UUID" "$ip" "$PORT_REALITY" "$REALITY_SERVERNAME" "$REALITY_PRIVATE_KEY" "$REALITY_SHORT_ID"
-  printf 'hysteria2://%s@%s:%s/?sni=%s&insecure=1#hysteria2\n' \
-    "$HY2_PASSWORD" "$ip" "$PORT_HY2" "$REALITY_SERVERNAME"
-  printf 'tuic://%s:%s@%s:%s?sni=%s&congestion_control=%s&insecure=1#tuic\n' \
-    "$TUIC_UUID" "$TUIC_PASSWORD" "$ip" "$PORT_TUIC" "$REALITY_SERVERNAME" "$TUIC_CONGESTION"
-  info "提示：②③ 需 Xray 客户端按 XHTTP / Encryption 参数导入；二维码可用 qrencode（可选）。"
+  ip="$(get_server_ip)"
+  build_share_links "$ip"
+  print_share_links "$ip"
+  generate_share_page "$INSTALL_DIR/share/index.html" "$ip"
+  info "提示：②③ 需 Xray 客户端按参数手动导入；⑦ Mieru 需客户端手动填写。二维码依赖 qrencode（可选）。"
 }
 
 cmd_uninstall() {
   require_root
   local svc
-  for svc in xray singbox; do
+  # 清理 4 个服务（xray / singbox / juicity / mita；AC17）
+  for svc in xray singbox juicity mita; do
     if command -v systemctl >/dev/null 2>&1; then
       systemctl stop "$svc"    >/dev/null 2>&1 || true
       systemctl disable "$svc" >/dev/null 2>&1 || true
-      rm -f "/etc/systemd/system/$svc.service"
     fi
+    rm -f "/etc/systemd/system/$svc.service"
   done
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload || true; fi
   rm -rf "$INSTALL_DIR"
@@ -421,8 +834,20 @@ cmd_uninstall() {
 cmd_update() {
   require_root
   require_linux
-  info "update：将下载各内核最新版并重启服务（M1 骨架）。"
-  warn "M1 暂不自动下载二进制；请手动替换 $BIN_DIR 下的 xray / sing-box 后重启服务。"
+  command -v jq >/dev/null 2>&1 || die "update 需要 jq（用于解析 GitHub latest tag）"
+  mkdir -p "$BIN_DIR"
+  info "update：下载各内核最新版并重启服务。"
+  download_xray
+  download_singbox
+  download_juicity
+  download_mita
+  if command -v systemctl >/dev/null 2>&1; then
+    local svc
+    for svc in xray singbox juicity mita; do
+      systemctl restart "$svc" >/dev/null 2>&1 || warn "$svc 重启失败，请检查 journalctl -u $svc"
+    done
+  fi
+  info "内核二进制已更新并已尝试重启服务（配置未变，凭据保持不变）。"
 }
 
 # ============================================================================
@@ -430,20 +855,29 @@ cmd_update() {
 # ============================================================================
 usage() {
   cat <<EOF
-singbox-deploy（M1 骨架）— 用法: $(basename "$0") <command>
+singbox-deploy（M2+M3 · 7 协议完整可部署版）— 用法: $(basename "$0") <command>
+
+协议（4 内核 / 7 协议）：
+  ① VLESS + REALITY (Vision)      Xray           TCP  $PORT_REALITY
+  ② VLESS + XHTTP (REALITY)       Xray           TCP  $PORT_XHTTP
+  ③ VLESS-Encryption (mlkem768)   Xray           TCP  $PORT_VLESSENC
+  ④ Hysteria2                     sing-box       UDP  $PORT_HY2
+  ⑤ TUIC v5                       sing-box       UDP  $PORT_TUIC
+  ⑥ Juicity                       juicity-server UDP  $PORT_JUICITY
+  ⑦ Mieru (mita)                  mita           TCP  $PORT_MITA_TCP / UDP $PORT_MITA_UDP
 
 子命令：
-  install      安装并启动服务（需 root，xray / sing-box 二进制需就位）
-  status       查看服务状态与监听端口
-  share        生成 / 打印各协议分享链接
-  uninstall    停止并卸载服务、清理配置
-  update       更新内核二进制并重启服务
-  gen-config   仅生成配置到 build/（无需 root、无需二进制）
+  install      安装并启动服务（需 root / Linux；自动下载 4 内核二进制、生成凭据/证书、写 4 份配置、起 4 个 systemd 服务、开防火墙、生成分享页）
+  status       查看 4 个服务状态与 7 协议监听端口
+  share        生成 / 打印各协议分享链接与本地 HTML 分享页
+  uninstall    停止并卸载 4 个服务、清理配置与证书
+  update       下载各内核最新版并重启服务
+  gen-config   仅生成配置与分享页到 build/（无需 root、无需二进制）
   help         显示本帮助
 
 示例：
-  bash $(basename "$0") gen-config    # 本机渲染 build/xray/config.json + build/singbox/config.json
-  sudo bash $(basename "$0") install  # Linux 真机安装
+  bash $(basename "$0") gen-config    # 本机渲染 build/{xray,singbox,juicity,mita} + build/share/index.html
+  sudo bash $(basename "$0") install  # Linux 真机安装（会联网下载内核）
 EOF
 }
 
