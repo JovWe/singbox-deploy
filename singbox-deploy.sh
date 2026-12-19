@@ -42,6 +42,10 @@ HY2_MASQUERADE=${HY2_MASQUERADE:-"https://www.bing.com"}
 TUIC_CONGESTION=${TUIC_CONGESTION:-"bbr"}
 JUICITY_CONGESTION=${JUICITY_CONGESTION:-"bbr"}
 MITA_USER=${MITA_USER:-"user1"}
+# ---- 订阅服务（HTTPS，公共信任 IP 证书）----
+SUB_PORT=${SUB_PORT:-2096}
+SUB_ENABLE=${SUB_ENABLE:-1}
+SUB_HTTP_PORT=${SUB_HTTP_PORT:-20880}
 
 # ---- 载入 config.conf ----
 if [ -f "$SCRIPT_DIR/config.conf" ]; then
@@ -470,6 +474,7 @@ HEAD
     share_card "⑤" "TUIC v5" "sing-box" "UDP ${PORT_TUIC}" "$LINK_TUIC"
     share_card "⑥" "Juicity" "juicity-server" "UDP ${PORT_JUICITY}" "$LINK_JUICITY"
     mita_card "⑦"
+    subscription_card_html "$ip"
     cat <<'TAIL'
 </div>
 <p class="foot">②③ 需 Xray 客户端按参数手动导入；Mieru 无标准 URI，需手动填写；二维码由 qrencode 生成（可选）。</p>
@@ -802,6 +807,235 @@ get_server_ip() {
 }
 
 # ============================================================================
+# 订阅服务：Let's Encrypt 公网信任 IP 证书 + HTTPS 订阅（v2rayN/浏览器直接信任）
+#   - 仅 install 且有公网 IP 时启用；gen-config 不触发（不受订阅逻辑影响）
+#   - 证书 SAN=公网IP，shortlived（~6 天），http-01(80) 签发，cron 每日续期
+#   - 订阅内容 = 6 条节点链接过滤后的 base64；token 运行时随机生成（不硬编码）
+# ============================================================================
+
+# 确保 certbot：优先 venv 最新版（apt 旧版可能不支持 IP 证书）
+install_certbot() {
+  [ -x /opt/certbot/bin/certbot ] && return 0
+  command -v apt-get >/dev/null 2>&1 || return 1
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -y >/dev/null 2>&1 || true
+  apt-get install -y python3-venv python3-pip >/dev/null 2>&1 || return 1
+  python3 -m venv /opt/certbot >/dev/null 2>&1 || return 1
+  /opt/certbot/bin/pip install -U certbot >/dev/null 2>&1 || return 1
+  [ -x /opt/certbot/bin/certbot ]
+}
+
+# 申请 IP 证书（必须 --ip-address + --preferred-profile shortlived，不能用 -d）
+issue_ip_cert() {
+  local ip="$1"
+  /opt/certbot/bin/certbot certonly --standalone --non-interactive --agree-tos \
+    --register-unsafely-without-email \
+    --ip-address "$ip" --preferred-profile shortlived
+}
+
+# 选择订阅端口：默认 SUB_PORT；留空/random 或已被占用 → 8000-30000 随机空闲端口
+resolve_sub_port() {
+  local cand="${SUB_PORT:-}" used try
+  case "$cand" in
+    ''|random|auto|*[!0-9]*) cand="" ;;
+  esac
+  used=""
+  if command -v ss >/dev/null 2>&1; then
+    used=" $({ ss -tulnH 2>/dev/null || true; } | awk '{print $5}' | sed 's/.*://' | grep -E '^[0-9]+$' | sort -u | tr '\n' ' ') "
+  fi
+  if [ -n "$cand" ] && [[ "$used" != *" $cand "* ]]; then
+    printf '%s\n' "$cand"; return 0
+  fi
+  try=0
+  while [ "$try" -lt 100 ]; do
+    cand=$(( RANDOM % 22001 + 8000 ))
+    if [[ "$used" != *" $cand "* ]]; then printf '%s\n' "$cand"; return 0; fi
+    try=$(( try + 1 ))
+  done
+  printf '%s\n' 2096
+}
+
+# 放行单个 TCP 端口（ufw / firewalld）
+open_tcp_port() {
+  local p="$1"
+  [ -n "$p" ] || return 0
+  if command -v ufw >/dev/null 2>&1; then
+    ufw allow "${p}/tcp" >/dev/null 2>&1 || true
+  elif command -v firewall-cmd >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
+}
+
+# 渲染 subsrv.py（HTTPS:SUB_PORT 主 + HTTP:SUB_HTTP_PORT 兜底，均需带 token）
+render_subsrv_py() {
+  local https_port="$1" http_port="$2" cert="$3" key="$4"
+  cat > "$INSTALL_DIR/subsrv.py" <<PYEOF
+import http.server, ssl, threading
+TOKEN=open('${INSTALL_DIR}/sub_token').read().strip()
+BODY=open('${INSTALL_DIR}/sub.txt','rb').read()
+CERT='${cert}'
+KEY='${key}'
+HTTPS_PORT=${https_port}
+HTTP_PORT=${http_port}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.lstrip('/').split('?')[0]==TOKEN:
+            self.send_response(200); self.send_header('Content-Type','text/plain; charset=utf-8')
+            self.send_header('Content-Length',str(len(BODY))); self.end_headers(); self.wfile.write(BODY)
+        else:
+            self.send_response(404); self.send_header('Content-Length','0'); self.end_headers()
+    def log_message(self,*a): pass
+def serve_http():
+    hs=http.server.ThreadingHTTPServer(('0.0.0.0',HTTP_PORT),H)
+    hs.serve_forever()
+s=http.server.ThreadingHTTPServer(('0.0.0.0',HTTPS_PORT),H)
+ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(CERT,KEY)
+s.socket=ctx.wrap_socket(s.socket,server_side=True)
+threading.Thread(target=serve_http,daemon=True).start()
+s.serve_forever()
+PYEOF
+  chmod 600 "$INSTALL_DIR/subsrv.py" 2>/dev/null || true
+}
+
+# 写 subsrv.service
+write_subsrv_service() {
+  cat > /etc/systemd/system/subsrv.service <<UNIT
+[Unit]
+Description=singbox-deploy HTTPS subscription service
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 ${INSTALL_DIR}/subsrv.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# 续期：每日 certbot renew，成功后重启 subsrv
+install_renew_cron() {
+  cat > /etc/cron.d/singbox-deploy-certbot-renew <<CRON
+# singbox-deploy：每日续期 Let's Encrypt IP 证书（shortlived），成功后重启订阅服务
+17 3 * * * root /opt/certbot/bin/certbot renew --quiet --deploy-hook "systemctl restart subsrv"
+CRON
+  chmod 644 /etc/cron.d/singbox-deploy-certbot-renew 2>/dev/null || true
+}
+
+# 打印订阅链接（sub 就绪时）
+print_subscription_links() {
+  local ip="$1" tok port http_port
+  [ -s "$INSTALL_DIR/sub_token" ] || return 0
+  tok="$(cat "$INSTALL_DIR/sub_token" 2>/dev/null || true)"
+  [ -n "$tok" ] || return 0
+  port="${SUB_PORT:-2096}"; http_port="20880"
+  if [ -f "$INSTALL_DIR/sub.env" ]; then
+    # shellcheck disable=SC1090
+    . "$INSTALL_DIR/sub.env"
+    port="${SUB_PORT:-$port}"; http_port="${SUB_HTTP_PORT:-$http_port}"
+  fi
+  info "订阅链接（公共信任 HTTPS）："
+  printf '  订阅(HTTPS): https://%s:%s/%s\n' "$ip" "$port" "$tok"
+  printf '  订阅(HTTP兜底): http://%s:%s/%s\n' "$ip" "$http_port" "$tok"
+}
+
+# 分享页订阅卡片（sub 就绪时）
+subscription_card_html() {
+  local ip="$1" tok port http_port https_url http_url
+  [ -s "$INSTALL_DIR/sub_token" ] || return 0
+  tok="$(cat "$INSTALL_DIR/sub_token" 2>/dev/null || true)"
+  [ -n "$tok" ] || return 0
+  port="${SUB_PORT:-2096}"; http_port="20880"
+  if [ -f "$INSTALL_DIR/sub.env" ]; then
+    # shellcheck disable=SC1090
+    . "$INSTALL_DIR/sub.env"
+    port="${SUB_PORT:-$port}"; http_port="${SUB_HTTP_PORT:-$http_port}"
+  fi
+  https_url="https://${ip}:${port}/${tok}"
+  http_url="http://${ip}:${http_port}/${tok}"
+  cat <<CARD
+    <div class="card">
+      <div class="cnum">SUB</div>
+      <div class="cmeta">
+        <div class="cname">HTTPS 订阅</div>
+        <div class="csub">公共信任 IP 证书 · 自动续期</div>
+      </div>
+      <div class="clink"><code>$(html_escape "$https_url")</code></div>
+      <div class="clink"><code>$(html_escape "$http_url")</code></div>
+      <div class="cqr"></div>
+    </div>
+CARD
+}
+
+# 主流程：申请证书 + 生成订阅 + 启动 subsrv（任一步失败都不中断 install）
+setup_subscription() {
+  local ip="$1" le_live sub_port http_port token
+  if [ -z "$ip" ] || [ "$ip" = "YOUR_SERVER_IP" ]; then
+    warn "未获取到公网 IP，跳过 HTTPS 订阅服务"
+    return 0
+  fi
+  if ! install_certbot; then
+    warn "certbot 安装失败，跳过 HTTPS 订阅服务（节点部署不受影响）"
+    return 0
+  fi
+  le_live="/etc/letsencrypt/live/$ip"
+  # http-01 走 80 端口，需可达
+  open_tcp_port 80
+  if [ ! -s "$le_live/fullchain.pem" ] || ! openssl x509 -checkend 259200 -noout -in "$le_live/fullchain.pem" >/dev/null 2>&1; then
+    info "为公网 IP $ip 申请 Let's Encrypt IP 证书（shortlived，http-01:80）"
+    if ! issue_ip_cert "$ip"; then
+      warn "Let's Encrypt 证书签发失败（请确认 80 端口空闲可达），跳过 HTTPS 订阅服务"
+      return 0
+    fi
+  else
+    info "复用现有 Let's Encrypt 证书：$le_live/fullchain.pem"
+  fi
+
+  sub_port="$(resolve_sub_port)"
+  http_port="${SUB_HTTP_PORT:-20880}"
+
+  mkdir -p "$INSTALL_DIR"
+  if [ ! -s "$INSTALL_DIR/sub_token" ]; then
+    ( umask 077; openssl rand -hex 24 > "$INSTALL_DIR/sub_token" )
+  fi
+  chmod 600 "$INSTALL_DIR/sub_token" 2>/dev/null || true
+  token="$(cat "$INSTALL_DIR/sub_token")"
+
+  # 订阅内容：6 条节点链接过滤出 URI 行后 base64（无换行）
+  build_share_links "$ip"
+  printf '%s\n' "$LINK_REALITY" "$LINK_XHTTP" "$LINK_TROJAN" "$LINK_HY2" "$LINK_TUIC" "$LINK_JUICITY" \
+    | grep -E '^(vless|trojan|hysteria2|tuic|juicity)://' | base64 -w0 > "$INSTALL_DIR/sub.txt" || true
+  chmod 600 "$INSTALL_DIR/sub.txt" 2>/dev/null || true
+
+  render_subsrv_py "$sub_port" "$http_port" "$le_live/fullchain.pem" "$le_live/privkey.pem"
+  write_subsrv_service
+  ( umask 077; {
+      printf 'SUB_PORT=%s\n' "$sub_port"
+      printf 'SUB_HTTP_PORT=%s\n' "$http_port"
+    } > "$INSTALL_DIR/sub.env" )
+
+  open_tcp_port "$sub_port"
+  open_tcp_port "$http_port"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable subsrv >/dev/null 2>&1 || true
+    systemctl restart subsrv >/dev/null 2>&1 || warn "subsrv 启动异常，请查看 journalctl -u subsrv"
+  fi
+
+  install_renew_cron
+
+  info "HTTPS 订阅服务已启用："
+  printf '  订阅(HTTPS): https://%s:%s/%s\n' "$ip" "$sub_port" "$token"
+  printf '  订阅(HTTP兜底): http://%s:%s/%s\n' "$ip" "$http_port" "$token"
+  return 0
+}
+
+# ============================================================================
 # install / status / share / uninstall / update
 # ============================================================================
 cmd_install() {
@@ -843,8 +1077,18 @@ cmd_install() {
 
   ip="$(get_server_ip)"
   build_share_links "$ip"
+
+  # 订阅服务（HTTPS，公共信任 IP 证书）：仅在 SUB_ENABLE=1 且有公网 IP 时；
+  # 放入子 shell 执行，任何失败都不会中断 install（顶层 set -e 不波及）
+  if [ "${SUB_ENABLE:-1}" = "1" ]; then
+    ( setup_subscription "$ip" ) || warn "订阅服务设置未完成（不影响节点部署，可稍后重试）"
+  else
+    info "SUB_ENABLE != 1，跳过 HTTPS 订阅服务"
+  fi
+
   generate_share_page "$INSTALL_DIR/share/index.html" "$ip"
   print_share_links "$ip"
+  print_subscription_links "$ip"
 
   info "安装完成。'$0 status' 查看状态，'$0 share' 重新生成节点页。"
 }
@@ -871,6 +1115,14 @@ cmd_status() {
   printf '  ⑤ TUIC v5          sing-box      UDP %s\n' "$PORT_TUIC"
   printf '  ⑥ Juicity          juicity-server UDP %s\n' "$PORT_JUICITY"
   printf '  ⑦ Mieru (mita)     mita          TCP %s / UDP %s\n' "$PORT_MITA_TCP" "$PORT_MITA_UDP"
+
+  # HTTPS 订阅服务状态（就绪时展示）
+  if [ -s "$INSTALL_DIR/sub_token" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl status subsrv --no-pager -l 2>/dev/null || true
+    fi
+    print_subscription_links "$(get_server_ip)"
+  fi
 }
 
 cmd_share() {
@@ -886,6 +1138,7 @@ cmd_share() {
   ip="$(get_server_ip)"
   build_share_links "$ip"
   print_share_links "$ip"
+  print_subscription_links "$ip"
   generate_share_page "$INSTALL_DIR/share/index.html" "$ip"
   info "提示：②③ 需 Xray 客户端按参数手动导入；⑦ Mieru 需客户端手动填写。二维码依赖 qrencode（可选）。"
 }
@@ -901,9 +1154,20 @@ cmd_uninstall() {
     fi
     rm -f "/etc/systemd/system/$svc.service"
   done
+
+  # 清理 HTTPS 订阅服务（subsrv）：停/禁用/删 unit，删续期 cron 与订阅文件
+  # 注意：保留 /etc/letsencrypt（IP 证书可留，按需手动删除）
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop subsrv    >/dev/null 2>&1 || true
+    systemctl disable subsrv >/dev/null 2>&1 || true
+  fi
+  rm -f /etc/systemd/system/subsrv.service
+  rm -f /etc/cron.d/singbox-deploy-certbot-renew
+  rm -f "$INSTALL_DIR/sub_token" "$INSTALL_DIR/sub.txt" "$INSTALL_DIR/subsrv.py" "$INSTALL_DIR/sub.env"
+
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload || true; fi
   rm -rf "$INSTALL_DIR"
-  info "已停止并清理服务与配置（${INSTALL_DIR}）。二进制目录 $BIN_DIR 请按需手动删除。"
+  info "已停止并清理服务与配置（${INSTALL_DIR}）。二进制目录 $BIN_DIR 与证书 /etc/letsencrypt 请按需手动删除。"
 }
 
 cmd_update() {
@@ -953,6 +1217,9 @@ singbox-deploy（M2+M3 · 7 协议完整可部署版）— 用法: $(basename "$
 示例：
   bash $(basename "$0") gen-config    # 本机渲染 build/{xray,singbox,juicity,mita} + build/share/index.html
   sudo bash $(basename "$0") install  # Linux 真机安装（会联网下载内核）
+
+订阅服务：install 检测到公网 IP 时，自动申请 Let's Encrypt IP 证书（SAN=IP、
+shortlived、http-01）并以 python3 起 HTTPS 订阅服务；链接会随分享页/status/share 展示。
 EOF
 }
 
